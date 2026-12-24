@@ -92,7 +92,7 @@ public struct ItemDetails: Codable, Sendable, Equatable, Hashable {
 }
 
 /// A fully decrypted item as used by the UI.
-public struct VaultItem: Identifiable, Sendable, Equatable {
+public struct VaultItem: Codable, Identifiable, Sendable, Equatable {
     public var id: String
     public var vaultID: String
     public var overview: ItemOverview

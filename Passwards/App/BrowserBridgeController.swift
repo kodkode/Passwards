@@ -190,7 +190,9 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
             if let index = item.details.indexOfFirstField(withPurpose: .password) {
                 item.details.sections[index.section].fields[index.field].value = password
             }
-            await store.save(item, previous: previous)
+            guard await store.save(item, previous: previous) else {
+                return BrowserResponse(id: request.id, error: "save failed")
+            }
             return BrowserResponse(id: request.id, savedItemID: item.id)
         }
 
@@ -207,7 +209,9 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
                 }
             }
         }
-        await store.create(item)
+        guard await store.create(item) else {
+            return BrowserResponse(id: request.id, error: "save failed")
+        }
         return BrowserResponse(id: request.id, savedItemID: item.id)
     }
 }

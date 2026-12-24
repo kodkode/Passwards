@@ -9,6 +9,7 @@ struct MainWindow: View {
     @State private var newItemCategoryPickerShown = false
     @State private var generatorShown = false
     @State private var emptyTrashConfirm = false
+    @State private var discardEditConfirm = false
     @Environment(\.openWindow) private var openWindow
 
     init(appState: AppState) {
@@ -35,6 +36,7 @@ struct MainWindow: View {
         }
         .task {
             await store.load()
+            await store.resumeDraft()
             appState.sync.onRemoteChanges = { [weak store] in
                 Task { await store?.reloadFromRemote() }
             }
@@ -77,7 +79,11 @@ struct MainWindow: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    newItemCategoryPickerShown = true
+                    if store.editorHasChanges {
+                        discardEditConfirm = true
+                    } else {
+                        newItemCategoryPickerShown = true
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "plus")
@@ -96,6 +102,25 @@ struct MainWindow: View {
         }
         .sheet(isPresented: $newItemCategoryPickerShown) {
             NewItemCategoryPicker(store: store)
+        }
+        .confirmationDialog("Discard your changes?", isPresented: $discardEditConfirm, titleVisibility: .visible) {
+            Button("Discard Changes", role: .destructive) {
+                Task {
+                    await store.endEditing()
+                    newItemCategoryPickerShown = true
+                }
+            }
+            Button("Keep Editing", role: .cancel) {}
+        } message: {
+            Text("You’re still editing an item. Save it first to keep your changes.")
+        }
+        .alert("That didn’t work", isPresented: Binding(
+            get: { store.errorMessage != nil },
+            set: { if !$0 { store.errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(store.errorMessage ?? "")
         }
         .confirmationDialog("Empty Recently Deleted?", isPresented: $emptyTrashConfirm, titleVisibility: .visible) {
             Button("Empty Trash", role: .destructive) {
@@ -259,7 +284,7 @@ struct NewItemCategoryPicker: View {
     }
 
     private func choose(_ category: PasswardsCore.Category) {
-        store.editorDraft = store.newItem(category: category)
+        store.beginNewItem(category: category)
         dismiss()
     }
 }

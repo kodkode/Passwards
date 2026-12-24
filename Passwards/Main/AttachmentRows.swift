@@ -156,8 +156,8 @@ struct AttachmentEditRow: View {
             alert.runModal()
             return
         }
+        // The old attachment stays referenced until the save replaces it, so
+        // cancelling or a failed save can't lose it.
         store.pendingAttachments[field.id] = url
-        // Clear the old attachment reference; the new file replaces it on save.
-        field.value = ""
     }
 }

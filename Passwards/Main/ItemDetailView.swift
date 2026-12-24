@@ -89,15 +89,16 @@ struct ItemDetailView: View {
                     .background(Theme.detailBackground)
             }
         }
-        .task(id: itemID) {
-            item = await store.item(id: itemID)
+        // Keyed on the summary too, so the open item follows edits, the star, and
+        // sync instead of showing (and re-saving) a stale copy.
+        .task(id: store.summaries.first { $0.id == itemID }) {
+            if let fresh = await store.item(id: itemID) { item = fresh }
         }
         .toolbar {
             if let item, item.trashedAt == nil {
                 ToolbarItem {
                     Button {
-                        store.editorPrevious = item
-                        store.editorDraft = item
+                        store.beginEditing(item)
                     } label: {
                         Label("Edit", systemImage: "pencil")
                     }

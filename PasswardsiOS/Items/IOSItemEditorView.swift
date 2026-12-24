@@ -1,30 +1,48 @@
 import SwiftUI
 import PasswardsCore
+import PasswardsOrchestration
 
 /// Create / edit an item. Edits a LOCAL `@State` copy (never a binding into the
-/// shared store — mirrors the macOS force-unwrap-crash lesson). On save it routes
-/// to `vault.create` (new) or `vault.save` (existing), then closes.
+/// shared store — mirrors the macOS force-unwrap-crash lesson). It closes only
+/// after a successful save, and keeps an encrypted draft while there are unsaved
+/// changes, because the app locks (and tears this view down) on every app switch.
 struct IOSItemEditorView: View {
     let vault: IOSVaultModel
-    let original: VaultItem
     var isNew = false
     var showsCancel = true
     var onClose: () -> Void
 
     @State private var draft: VaultItem
+    /// The item the edit started from. Held in state because the parent re-creates
+    /// this view with a fresher `original` when a sync arrives mid-edit.
+    @State private var base: VaultItem
+    @State private var resumed: Bool
     @State private var saving = false
+    @State private var saveError: String?
+    @State private var discardConfirmShown = false
+    @Environment(\.scenePhase) private var scenePhase
 
-    init(vault: IOSVaultModel, original: VaultItem, isNew: Bool = false, showsCancel: Bool = true, onClose: @escaping () -> Void) {
+    /// Pass `resuming` to reopen a draft that a lock interrupted.
+    init(vault: IOSVaultModel, original: VaultItem, resuming: VaultItem? = nil, isNew: Bool = false,
+         showsCancel: Bool = true, onClose: @escaping () -> Void) {
         self.vault = vault
-        self.original = original
         self.isNew = isNew
         self.showsCancel = showsCancel
         self.onClose = onClose
-        _draft = State(initialValue: original)
+        _draft = State(initialValue: resuming ?? original)
+        _base = State(initialValue: original)
+        _resumed = State(initialValue: resuming != nil)
     }
+
+    private var drafts: EditorDraftKeeper { vault.core.editorDrafts }
+    private var hasChanges: Bool { resumed || draft != base }
 
     var body: some View {
         Form {
+            if resumed {
+                Label("Your unsaved changes were restored.", systemImage: "arrow.uturn.backward.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Section {
                 HStack(spacing: 12) {
                     ItemIcon(overview: draft.overview, size: 40)
@@ -57,24 +75,55 @@ struct IOSItemEditorView: View {
                 Button("Save") { save() }
                     .disabled(saving || draft.overview.title.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            if showsCancel {
+            if showsCancel || hasChanges {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onClose() }
+                    Button("Cancel") {
+                        if hasChanges { discardConfirmShown = true } else { onClose() }
+                    }
+                    .disabled(saving)
                 }
             }
+        }
+        // With unsaved changes, the only ways out are Save and a confirmed discard.
+        .navigationBarBackButtonHidden(hasChanges)
+        .interactiveDismissDisabled(hasChanges || saving)
+        .onChange(of: draft) {
+            if hasChanges {
+                drafts.update(draft, base: isNew ? nil : base)
+            } else {
+                Task { await drafts.clear() } // typed, then undone
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { Task { await drafts.flush() } }
+        }
+        .alert("Discard your changes?", isPresented: $discardConfirmShown) {
+            Button("Discard Changes", role: .destructive) { close() }
+            Button("Keep Editing", role: .cancel) {}
+        }
+        .alert("Not saved", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(saveError ?? "")
         }
     }
 
     private func save() {
         saving = true
         Task {
-            if isNew {
-                await vault.create(draft)
-            } else {
-                await vault.save(draft, previous: original)
+            do {
+                try await vault.save(draft, base: isNew ? nil : base)
+                close()
+            } catch {
+                saveError = ItemSaver.message(for: error)
             }
-            onClose()
+            saving = false
         }
+    }
+
+    private func close() {
+        Task { await drafts.clear() }
+        onClose()
     }
 }
 

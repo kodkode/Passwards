@@ -37,9 +37,17 @@ final class VaultStore {
     var sortAscending = true
 
     /// When set, the detail pane shows the editor. `editorPrevious` is the
-    /// pre-edit snapshot (nil = creating a new item), used for password history.
-    var editorDraft: VaultItem?
-    var editorPrevious: VaultItem?
+    /// pre-edit snapshot (nil = creating a new item) that a save is merged against.
+    /// Change them only through `beginEditing` / `beginNewItem` / `endEditing`, so
+    /// the two can't get out of step.
+    private(set) var editorDraft: VaultItem?
+    private(set) var editorPrevious: VaultItem?
+    /// The open editor holds a draft recovered after a lock or quit.
+    private(set) var editorResumed = false
+    private var editorContentChanged = false
+
+    /// A failed write, shown as an alert by the main window.
+    var errorMessage: String?
 
     /// Files picked in the editor for `.file` fields, keyed by field ID.
     /// Encrypted and attached when the item is saved (the item row must exist
@@ -77,6 +85,56 @@ final class VaultStore {
         }
     }
 
+    // MARK: Editor session
+
+    var editorHasChanges: Bool {
+        editorDraft != nil && (editorContentChanged || editorResumed || !pendingAttachments.isEmpty)
+    }
+
+    func beginEditing(_ item: VaultItem) {
+        openEditor(item, previous: item)
+    }
+
+    func beginNewItem(category: PasswardsCore.Category) {
+        openEditor(newItem(category: category), previous: nil)
+    }
+
+    private func openEditor(_ draft: VaultItem, previous: VaultItem?, resumed: Bool = false) {
+        editorPrevious = previous
+        editorDraft = draft
+        editorResumed = resumed
+        editorContentChanged = false
+        pendingAttachments = [:]
+    }
+
+    /// Called by the editor on every change; keeps the encrypted draft current.
+    func editorChanged(_ item: VaultItem, isModified: Bool) {
+        guard editorDraft?.id == item.id else { return }
+        editorContentChanged = isModified
+        if isModified || editorResumed {
+            appState.core.editorDrafts.update(item, base: editorPrevious)
+        } else {
+            Task { await appState.core.editorDrafts.clear() } // typed, then undone
+        }
+    }
+
+    /// Closes the editor for good (saved or discarded) and deletes its draft.
+    func endEditing() async {
+        editorDraft = nil
+        editorPrevious = nil
+        editorResumed = false
+        editorContentChanged = false
+        pendingAttachments = [:]
+        await appState.core.editorDrafts.clear()
+    }
+
+    /// Reopens the edit that a lock or quit interrupted.
+    func resumeDraft() async {
+        guard editorDraft == nil, let draft = await appState.core.editorDrafts.load(),
+              editorDraft == nil, appState.phase == .unlocked else { return }
+        openEditor(draft.item, previous: draft.base, resumed: true)
+    }
+
     func refresh() async {
         await load()
         appState.sync.kick()
@@ -92,6 +150,9 @@ final class VaultStore {
         summaries = []
         editorDraft = nil
         editorPrevious = nil
+        editorResumed = false
+        editorContentChanged = false
+        errorMessage = nil
         pendingAttachments = [:]
         selectedItemID = nil
         searchText = ""
@@ -199,18 +260,52 @@ final class VaultStore {
         return item
     }
 
-    func create(_ item: VaultItem) async {
-        var item = item
-        Self.reconcileOverview(&item)
+    /// Runs a write and reports a failure instead of swallowing it. Returns whether
+    /// it succeeded, so callers don't act as if a failed write had happened.
+    @discardableResult
+    private func perform(_ message: (Error) -> String, _ write: () async throws -> Void) async -> Bool {
         do {
-            try await items?.create(item)
-            if try await attachPendingFiles(to: &item) {
-                try await items?.update(item)
-            }
+            try await write()
             await refresh()
-            selectedItemID = item.id
+            return true
         } catch {
-            assertionFailure("create failed: \(error)")
+            Logger(subsystem: "com.michael.passwards", category: "vault-store")
+                .error("write failed: \(String(describing: error), privacy: .public)")
+            // Locking mid-write is expected; the draft is kept for the next unlock.
+            if appState.phase == .unlocked { errorMessage = message(error) }
+            return false
+        }
+    }
+
+    @discardableResult
+    private func perform(_ action: String, _ write: () async throws -> Void) async -> Bool {
+        await perform({ _ in "Couldn’t \(action). Try again." }, write)
+    }
+
+    private func saver() throws -> ItemSaver {
+        guard let saver = appState.core.itemSaver else { throw ItemSaveError.locked }
+        return saver
+    }
+
+    private func openItems() throws -> ItemRepository {
+        guard let items else { throw ItemSaveError.locked }
+        return items
+    }
+
+    private func openVaults() throws -> VaultRepository {
+        guard let vaultRepo else { throw ItemSaveError.locked }
+        return vaultRepo
+    }
+
+    @discardableResult
+    func create(_ item: VaultItem) async -> Bool {
+        await perform(ItemSaver.message(for:)) {
+            let files = try readPendingFiles(for: item)
+            var created = try await saver().create(item)
+            if try await attach(files, to: &created) {
+                try await openItems().update(created)
+            }
+            selectedItemID = created.id
         }
     }
 
@@ -222,51 +317,55 @@ final class VaultStore {
         var overview = original.overview
         overview.title = (overview.title.isEmpty ? "Untitled" : overview.title) + " (copy)"
         overview.isFavorite = false
-        var details = original.details
-        for s in details.sections.indices {
-            for f in details.sections[s].fields.indices where details.sections[s].fields[f].kind == .file {
-                details.sections[s].fields[f].value = ""
-            }
-        }
-        await create(VaultItem(vaultID: original.vaultID, overview: overview, details: details))
+        var copy = ItemSaver.copy(of: original)
+        copy.overview = overview
+        await create(copy)
     }
 
-    /// Encrypts files picked in the editor and writes their attachment IDs
-    /// into the corresponding `.file` fields. Returns true if anything changed.
-    private func attachPendingFiles(to item: inout VaultItem) async throws -> Bool {
-        guard !pendingAttachments.isEmpty, let attachments else { return false }
-        var changed = false
-        for (sectionIndex, section) in item.details.sections.enumerated() {
-            for (fieldIndex, field) in section.fields.enumerated() {
-                guard field.kind == .file, let url = pendingAttachments[field.id] else { continue }
-                let data = try Data(contentsOf: url)
-                let attachmentID = try await attachments.add(data: data, filename: url.lastPathComponent, itemID: item.id)
-                item.details.sections[sectionIndex].fields[fieldIndex].value = attachmentID
-                changed = true
-            }
+    /// Reads every file picked in the editor before anything is written, so an
+    /// unreadable file fails the save while the old attachment is still referenced.
+    private func readPendingFiles(for item: VaultItem) throws -> [UUID: (name: String, data: Data)] {
+        var files: [UUID: (name: String, data: Data)] = [:]
+        for field in item.details.sections.flatMap(\.fields) where field.kind == .file {
+            guard let url = pendingAttachments[field.id] else { continue }
+            let data = try Data(contentsOf: url)
+            guard data.count <= AttachmentStore.maxFileSize else { throw AttachmentStore.AttachmentError.fileTooLarge }
+            files[field.id] = (url.lastPathComponent, data)
         }
-        pendingAttachments.removeAll()
-        return changed
+        return files
     }
 
-    /// Saves an edit; appends password history when the primary password changed.
-    func save(_ item: VaultItem, previous: VaultItem?) async {
-        var item = item
-        _ = try? await attachPendingFiles(to: &item)
-        if let oldPassword = previous?.details.firstField(withPurpose: .password)?.value,
-           let newPassword = item.details.firstField(withPurpose: .password)?.value,
-           !oldPassword.isEmpty, oldPassword != newPassword {
-            item.details.passwordHistory.append(PasswordHistoryEntry(value: oldPassword, replacedAt: Date()))
-            if item.details.passwordHistory.count > 50 {
-                item.details.passwordHistory.removeFirst(item.details.passwordHistory.count - 50)
+    /// Encrypts the files and writes their attachment IDs into the matching `.file`
+    /// fields. Returns true if anything changed.
+    private func attach(_ files: [UUID: (name: String, data: Data)], to item: inout VaultItem) async throws -> Bool {
+        guard !files.isEmpty else { return false }
+        guard let attachments else { throw ItemSaveError.locked }
+        for s in item.details.sections.indices {
+            for f in item.details.sections[s].fields.indices {
+                guard let file = files[item.details.sections[s].fields[f].id] else { continue }
+                item.details.sections[s].fields[f].value = try await attachments.add(
+                    data: file.data, filename: file.name, itemID: item.id)
             }
         }
-        Self.reconcileOverview(&item)
-        do {
-            try await items?.update(item)
-            await refresh()
-        } catch {
-            assertionFailure("save failed: \(error)")
+        return true
+    }
+
+    /// Saves an edit that started from `previous`, merging it over newer changes.
+    @discardableResult
+    func save(_ item: VaultItem, previous: VaultItem) async -> Bool {
+        await perform(ItemSaver.message(for:)) {
+            let files = try readPendingFiles(for: item)
+            let stillExists = try await openItems().item(id: item.id) != nil
+            if stillExists {
+                var edited = item
+                _ = try await attach(files, to: &edited)
+                try await saver().save(edited, base: previous)
+            } else {
+                // Deleted elsewhere: keep the edit (and its files) as a new item.
+                var copy = try await saver().create(ItemSaver.copy(of: item))
+                if try await attach(files, to: &copy) { try await openItems().update(copy) }
+                selectedItemID = copy.id
+            }
         }
     }
 
@@ -283,15 +382,15 @@ final class VaultStore {
     func toggleFavorite(_ summary: ItemSummary) async {
         var overview = summary.overview
         overview.isFavorite.toggle()
-        try? await items?.updateOverview(overview, itemID: summary.id)
-        await refresh()
+        await perform("update favorites") { try await openItems().updateOverview(overview, itemID: summary.id) }
     }
 
     func setArchived(_ archived: Bool, summary: ItemSummary) async {
         var overview = summary.overview
         overview.isArchived = archived
-        try? await items?.updateOverview(overview, itemID: summary.id)
-        await refresh()
+        await perform(archived ? "archive the item" : "unarchive the item") {
+            try await openItems().updateOverview(overview, itemID: summary.id)
+        }
     }
 
     func moveToTrash(_ summary: ItemSummary) async {
@@ -299,46 +398,50 @@ final class VaultStore {
     }
 
     func moveToTrash(itemID: String) async {
-        try? await items?.moveToTrash(itemID: itemID)
-        if selectedItemID == itemID { selectedItemID = nil }
-        await refresh()
+        await perform("delete the item") {
+            try await openItems().moveToTrash(itemID: itemID)
+            if selectedItemID == itemID { selectedItemID = nil }
+        }
     }
 
     func restoreFromTrash(_ summary: ItemSummary) async {
-        try? await items?.restoreFromTrash(itemID: summary.id)
-        await refresh()
+        await perform("restore the item") { try await openItems().restoreFromTrash(itemID: summary.id) }
     }
 
     func deletePermanently(_ summary: ItemSummary) async {
-        try? await items?.deletePermanently(itemID: summary.id)
-        if selectedItemID == summary.id { selectedItemID = nil }
-        await refresh()
+        await perform("delete the item") {
+            try await openItems().deletePermanently(itemID: summary.id)
+            if selectedItemID == summary.id { selectedItemID = nil }
+        }
     }
 
     func emptyTrash() async {
-        try? await items?.emptyTrash()
-        if case .trash = sidebarSelection { selectedItemID = nil }
-        await refresh()
+        await perform("empty the trash") {
+            try await openItems().emptyTrash()
+            if case .trash = sidebarSelection { selectedItemID = nil }
+        }
     }
 
     func move(itemID: String, toVault vaultID: String) async {
-        try? await items?.move(itemID: itemID, toVault: vaultID)
-        await refresh()
+        await perform("move the item") { try await openItems().move(itemID: itemID, toVault: vaultID) }
     }
 
     // MARK: Vaults
 
     func createVault(name: String, symbolName: String, colorToken: String) async {
-        _ = try? await vaultRepo?.createVault(attributes: VaultAttributes(name: name, symbolName: symbolName, colorToken: colorToken))
-        await refresh()
+        await perform("create the vault") {
+            try await openVaults().createVault(
+                attributes: VaultAttributes(name: name, symbolName: symbolName, colorToken: colorToken))
+        }
     }
 
     func updateVault(vaultID: String, name: String, symbolName: String, colorToken: String) async {
-        try? await vaultRepo?.updateVaultAttributes(
-            VaultAttributes(name: name, symbolName: symbolName, colorToken: colorToken),
-            vaultID: vaultID
-        )
-        await refresh()
+        await perform("save the vault") {
+            try await openVaults().updateVaultAttributes(
+                VaultAttributes(name: name, symbolName: symbolName, colorToken: colorToken),
+                vaultID: vaultID
+            )
+        }
     }
 
     // MARK: History
@@ -348,7 +451,6 @@ final class VaultStore {
     }
 
     func restoreVersion(_ version: ItemRepository.DecryptedVersion, itemID: String) async {
-        try? await items?.restoreVersion(version, itemID: itemID)
-        await refresh()
+        await perform("restore that version") { try await openItems().restoreVersion(version, itemID: itemID) }
     }
 }

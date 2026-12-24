@@ -11,6 +11,11 @@ import UniformTypeIdentifiers
 struct ItemEditView: View {
     @Bindable var store: VaultStore
     @State private var draftItem: VaultItem
+    /// What the edit started from (nil = new item). Fixed when the editor opens.
+    @State private var base: VaultItem?
+    /// The item as the editor opened it, to tell whether anything changed.
+    @State private var opened: VaultItem
+    @State private var discardConfirmShown = false
 
     @State private var generatorField: UUID?
     @State private var tagsText = ""
@@ -26,9 +31,12 @@ struct ItemEditView: View {
     init(store: VaultStore, draft: VaultItem) {
         self.store = store
         _draftItem = State(initialValue: draft)
+        _base = State(initialValue: store.editorPrevious)
+        _opened = State(initialValue: draft)
+        _tagsText = State(initialValue: draft.overview.tags.joined(separator: ", "))
     }
 
-    private var isNew: Bool { store.editorPrevious == nil }
+    private var isNew: Bool { base == nil }
 
     var body: some View {
         content
@@ -38,6 +46,12 @@ struct ItemEditView: View {
         let draft = $draftItem
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if store.editorResumed {
+                    Label("Your unsaved changes were restored. Choose any new attachments again.",
+                          systemImage: "arrow.uturn.backward.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
                 // Title + vault
                 HStack(spacing: 14) {
                     Button {
@@ -111,7 +125,7 @@ struct ItemEditView: View {
         .background(Theme.detailBackground)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { close() }
+                Button("Cancel") { cancel() }
                     .keyboardShortcut(.cancelAction)
             }
             ToolbarItem(placement: .confirmationAction) {
@@ -120,8 +134,18 @@ struct ItemEditView: View {
                     .disabled(isSaving)
             }
         }
-        .onAppear {
-            tagsText = draftItem.overview.tags.joined(separator: ", ")
+        .onChange(of: tagsText) {
+            draftItem.overview.tags = tagsText
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+        }
+        .onChange(of: draftItem) {
+            store.editorChanged(draftItem, isModified: draftItem != opened)
+        }
+        .confirmationDialog("Discard your changes?", isPresented: $discardConfirmShown, titleVisibility: .visible) {
+            Button("Discard Changes", role: .destructive) { Task { await store.endEditing() } }
+            Button("Keep Editing", role: .cancel) {}
         }
     }
 
@@ -316,28 +340,27 @@ struct ItemEditView: View {
         [.text, .concealed, .email, .url, .phone, .otp, .date, .monthYear, .address, .file]
     }
 
+    /// Closes only once the save succeeded; on failure the main window shows the
+    /// error and the editor keeps everything as typed.
     private func save() {
-        var item = draftItem
         isSaving = true
-        item.overview.tags = tagsText
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        let previous = store.editorPrevious
         Task {
-            if isNew {
-                await store.create(item)
+            let saved = if let base {
+                await store.save(draftItem, previous: base)
             } else {
-                await store.save(item, previous: previous)
+                await store.create(draftItem)
             }
             isSaving = false
-            close()
+            if saved { await store.endEditing() }
         }
     }
 
-    private func close() {
-        store.editorDraft = nil
-        store.editorPrevious = nil
+    private func cancel() {
+        if store.editorHasChanges {
+            discardConfirmShown = true
+        } else {
+            Task { await store.endEditing() }
+        }
     }
 }
 

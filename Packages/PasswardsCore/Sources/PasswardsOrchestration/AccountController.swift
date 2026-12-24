@@ -36,6 +36,15 @@ public final class AccountController {
     public private(set) var itemRepository: ItemRepository?
     public private(set) var attachmentStore: AttachmentStore?
 
+    /// The unsaved edit that survives a lock or quit (encrypted on disk).
+    public let editorDrafts = EditorDraftKeeper()
+
+    /// The save path for edited items; nil until the vault is open.
+    public var itemSaver: ItemSaver? {
+        guard let itemRepository, let vaultRepository else { return nil }
+        return ItemSaver(items: itemRepository, vaults: vaultRepository)
+    }
+
     /// Decrypted attachment previews live here while unlocked; wiped on lock.
     public static let previewTempDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent("2pw-previews", isDirectory: true)
@@ -118,6 +127,7 @@ public final class AccountController {
             vaultRepository = VaultRepository(database: db, keyStore: keyStore)
             itemRepository = ItemRepository(database: db, keyStore: keyStore)
             attachmentStore = try? AttachmentStore(database: db, keyStore: keyStore)
+            editorDrafts.attach(DraftStore(database: db, keyStore: keyStore))
             try? await itemRepository?.purgeTrash()
             if let existing = try await vaultRepository?.account() {
                 account = existing
@@ -150,6 +160,8 @@ public final class AccountController {
     public func eraseVaultAndRestartOnboarding() async {
         phase = .loading
         await sync.stop()
+        await editorDrafts.clear()
+        editorDrafts.attach(nil)
         // Drop every reference to the open database so its file handles close
         // before the files underneath them are deleted.
         database = nil
@@ -544,6 +556,7 @@ public final class AccountController {
         // re-persist the stale token across the destructive restore; the trailing
         // `start()` then recreates the engine for a full fetch+reconcile.
         await sync.stop()
+        await editorDrafts.clear() // it belongs to the vault being replaced
         let store = BackupStore(database: database, attachmentsDirectory: attachmentStore.directory)
         try await store.restore(account: accountToStore, contents: contents)
         // Restore wiped the sync state; without this mark the first sync would
@@ -600,7 +613,10 @@ public final class AccountController {
     public func lock() {
         guard phase == .unlocked else { return }
         autoLock.stop()
-        Task { await keyStore.lock() }
+        Task {
+            await editorDrafts.flush() // needs the key
+            await keyStore.lock()
+        }
         try? FileManager.default.removeItem(at: Self.previewTempDirectory)
         // Shed every decrypted secret the app holds outside the key store:
         // the in-memory overview cache + any in-progress edit draft, and a

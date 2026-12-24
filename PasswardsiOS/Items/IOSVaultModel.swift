@@ -23,6 +23,9 @@ final class IOSVaultModel {
     @ObservationIgnored private var faviconTasks: Set<String> = []      // in-flight hosts
     @ObservationIgnored private var faviconAttempted: Set<String> = []  // finished (incl. misses)
 
+    /// A failed write, shown as an alert by the screen that triggered it.
+    var errorMessage: String?
+
     var searchText = ""
     var sortKey: VaultSortKey = .dateEdited
     var sortAscending = true
@@ -112,6 +115,7 @@ final class IOSVaultModel {
         faviconAttempted = []
         searchText = ""
         filter = .allItems
+        errorMessage = nil
     }
 
     // MARK: Favicons
@@ -185,63 +189,58 @@ final class IOSVaultModel {
         return item
     }
 
-    func create(_ item: VaultItem) async {
-        var item = item
-        VaultQuery.reconcileOverview(&item)
-        do {
-            _ = try await items?.create(item)
-            await refresh()
-        } catch {
-            assertionFailure("create failed: \(error)")
+    /// Creates or saves an edited item. Throws, so the editor stays open on failure.
+    /// `base` is what the edit started from (nil = new item).
+    func save(_ item: VaultItem, base: VaultItem?) async throws {
+        guard let saver = core.itemSaver else { throw ItemSaveError.locked }
+        if let base {
+            try await saver.save(item, base: base)
+        } else {
+            try await saver.create(item)
         }
+        await refresh()
     }
 
-    func save(_ item: VaultItem, previous: VaultItem?) async {
-        var item = item
-        if let oldPassword = previous?.details.firstField(withPurpose: .password)?.value,
-           let newPassword = item.details.firstField(withPurpose: .password)?.value,
-           !oldPassword.isEmpty, oldPassword != newPassword {
-            item.details.passwordHistory.append(PasswordHistoryEntry(value: oldPassword, replacedAt: Date()))
-            if item.details.passwordHistory.count > 50 {
-                item.details.passwordHistory.removeFirst(item.details.passwordHistory.count - 50)
-            }
-        }
-        VaultQuery.reconcileOverview(&item)
+    /// Runs a write and reports a failure instead of swallowing it.
+    @discardableResult
+    private func perform(_ action: String, _ write: (ItemRepository) async throws -> Void) async -> Bool {
         do {
-            try await items?.update(item)
+            guard let items else { throw ItemSaveError.locked }
+            try await write(items)
             await refresh()
+            return true
         } catch {
-            assertionFailure("save failed: \(error)")
+            Logger(subsystem: "com.michael.passwards", category: "ios-vault")
+                .error("write failed: \(String(describing: error), privacy: .public)")
+            if core.phase == .unlocked { errorMessage = "Couldn’t \(action). Try again." }
+            return false
         }
     }
 
     func toggleFavorite(_ summary: ItemSummary) async {
         var overview = summary.overview
         overview.isFavorite.toggle()
-        try? await items?.updateOverview(overview, itemID: summary.id)
-        await refresh()
+        await perform("update favorites") { try await $0.updateOverview(overview, itemID: summary.id) }
     }
 
-    func moveToTrash(_ summary: ItemSummary) async {
-        try? await items?.moveToTrash(itemID: summary.id)
-        await refresh()
+    func moveToTrash(_ summary: ItemSummary) async -> Bool {
+        await perform("delete the item") { try await $0.moveToTrash(itemID: summary.id) }
     }
 
-    func restoreFromTrash(_ summary: ItemSummary) async {
-        try? await items?.restoreFromTrash(itemID: summary.id)
-        await refresh()
+    func restoreFromTrash(_ summary: ItemSummary) async -> Bool {
+        await perform("restore the item") { try await $0.restoreFromTrash(itemID: summary.id) }
     }
 
-    func deletePermanently(_ summary: ItemSummary) async {
-        try? await items?.deletePermanently(itemID: summary.id)
-        await refresh()
+    func deletePermanently(_ summary: ItemSummary) async -> Bool {
+        await perform("delete the item") { try await $0.deletePermanently(itemID: summary.id) }
     }
 
-    func setArchived(_ summary: ItemSummary, _ archived: Bool) async {
+    func setArchived(_ summary: ItemSummary, _ archived: Bool) async -> Bool {
         var overview = summary.overview
         overview.isArchived = archived
-        try? await items?.updateOverview(overview, itemID: summary.id)
-        await refresh()
+        return await perform(archived ? "archive the item" : "unarchive the item") {
+            try await $0.updateOverview(overview, itemID: summary.id)
+        }
     }
 
     // MARK: Browse (favorites / categories / tags / archive / trash)

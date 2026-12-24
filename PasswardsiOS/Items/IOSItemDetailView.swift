@@ -39,7 +39,19 @@ struct IOSItemDetailView: View {
                 Button("Edit") { showEditor = true }.disabled(item == nil).tint(Theme.accent)
             }
         }
-        .task(id: itemID) { item = await vault.item(id: itemID) }
+        // Keyed on the summary too, so the open item follows edits, the star, and
+        // sync instead of showing (and re-saving) a stale copy.
+        .task(id: vault.summaries.first { $0.id == itemID }) {
+            if let fresh = await vault.item(id: itemID) { item = fresh }
+        }
+        .alert("That didn’t work", isPresented: Binding(
+            get: { vault.errorMessage != nil },
+            set: { if !$0 { vault.errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(vault.errorMessage ?? "")
+        }
         .sheet(isPresented: $showEditor, onDismiss: { Task { item = await vault.item(id: itemID) } }) {
             if let item {
                 NavigationStack {
@@ -90,7 +102,7 @@ struct IOSItemDetailView: View {
                 if let summary = vault.summaries.first(where: { $0.id == item.id }) {
                     VStack(spacing: 10) {
                         Button {
-                            Task { await vault.setArchived(summary, !summary.overview.isArchived); dismiss() }
+                            Task { if await vault.setArchived(summary, !summary.overview.isArchived) { dismiss() } }
                         } label: {
                             Label(summary.overview.isArchived ? "Unarchive" : "Archive", systemImage: "archivebox")
                                 .font(Theme.text(15, .semibold)).foregroundStyle(Theme.primaryLabel)
@@ -100,7 +112,7 @@ struct IOSItemDetailView: View {
                         }
                         .buttonStyle(PressScale())
                         Button {
-                            Task { await vault.moveToTrash(summary); dismiss() }
+                            Task { if await vault.moveToTrash(summary) { dismiss() } }
                         } label: {
                             Text("Delete").font(Theme.text(16, .semibold)).foregroundStyle(Theme.accentText)
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)

@@ -7,18 +7,20 @@ import PasswardsOrchestration
 enum IOSTab: Hashable { case home, items, sentinel, search }
 
 /// A modal bottom sheet the shell can present.
-enum SheetRoute: Identifiable, Hashable {
+enum SheetRoute: Identifiable {
     case add
     case settings
     case detail(String)                 // item id
     case collection(CollectionKind)
     case vault(String)                  // vault name
+    case draft(EditorDraft)             // an edit that a lock interrupted
     var id: String {
         switch self {
         case .add: "add"; case .settings: "settings"
         case .detail(let i): "detail-\(i)"
         case .collection(let k): "collection-\(k.title)"
         case .vault(let v): "vault-\(v)"
+        case .draft: "draft"
         }
     }
 }
@@ -79,6 +81,9 @@ struct IOSHomeView: View {
         }
         .task {
             await vault.load()
+            if sheet == nil, let draft = await core.editorDrafts.load() {
+                sheet = .draft(draft)
+            }
             core.sync.onRemoteChanges = { [weak vault, weak watchtower] in
                 Task { await vault?.load(); await watchtower?.run() }
             }
@@ -104,6 +109,12 @@ struct IOSHomeView: View {
             IOSCollectionSheet(vault: vault, kind: kind, watchtower: watchtower)
         case .vault(let name):
             IOSVaultSheet(vault: vault, vaultName: name)
+        case .draft(let draft):
+            NavigationStack {
+                IOSItemEditorView(vault: vault, original: draft.base ?? draft.item, resuming: draft.item,
+                                  isNew: draft.base == nil, onClose: { sheet = nil })
+            }
+            .presentationCornerRadius(Theme.rSheet)
         }
     }
 }
