@@ -18,11 +18,23 @@ public actor SyncEngine {
         case syncing
         case error(String)
         case accountUnavailable
+        /// iCloud holds a different Passwards account. Sync is halted so neither
+        /// account overwrites the other.
+        case accountConflict
     }
+
+    typealias AccountFetcher = @Sendable () async throws -> AccountCrypto.AccountKeyRecord?
 
     let database: AppDatabase
     let containerIdentifier: String
     var engine: CKSyncEngine?
+    private let fetchAccount: AccountFetcher
+    /// Set by `stop()`, so a `start()` suspended on the network can't create an
+    /// engine after its owner has let go of it.
+    private var isStopped = false
+    /// Sticky for this engine's lifetime: a conflict can't resolve by itself, so
+    /// don't ask CloudKit again on every save. Relaunching or toggling sync retries.
+    private var hasAccountConflict = false
     public private(set) var status: Status = .idle
     var onStatusChange: (@Sendable (Status) -> Void)?
 
@@ -33,8 +45,15 @@ public actor SyncEngine {
     var zoneID: CKRecordZone.ID { CKRecordZone.ID(zoneName: Self.zoneName) }
 
     public init(database: AppDatabase, containerIdentifier: String) {
+        self.init(database: database, containerIdentifier: containerIdentifier) {
+            try await Self.fetchRemoteAccount(containerIdentifier: containerIdentifier)
+        }
+    }
+
+    init(database: AppDatabase, containerIdentifier: String, fetchAccount: @escaping AccountFetcher) {
         self.database = database
         self.containerIdentifier = containerIdentifier
+        self.fetchAccount = fetchAccount
     }
 
     public func setStatusHandler(_ handler: @Sendable @escaping (Status) -> Void) {
@@ -49,7 +68,11 @@ public actor SyncEngine {
     // MARK: Lifecycle
 
     public func start() async {
-        guard engine == nil else { return }
+        guard engine == nil, !isStopped, !hasAccountConflict else { return }
+        // Nothing may be sent or applied until we know iCloud holds this account
+        // (or none): a second account would overwrite the first one's keys.
+        guard await verifyCloudAccount() else { return }
+        guard engine == nil, !isStopped else { return }
         Self.log.info("starting CKSyncEngine for container \(self.containerIdentifier, privacy: .public)")
         var state: CKSyncEngine.State.Serialization?
         if let data = try? await database.syncMetaValue(key: Self.stateKey) {
@@ -68,15 +91,19 @@ public actor SyncEngine {
     }
 
     public func stop() {
+        isStopped = true
         engine = nil
     }
 
     public func manualSync() async {
+        // A start that failed its account check (e.g. offline) is retried here.
+        if engine == nil { await start() }
         guard let engine else { return }
         do {
             try await engine.sendChanges()
             try await engine.fetchChanges()
-            setStatus(.idle)
+            // An event may have halted sync meanwhile; keep that status.
+            if self.engine != nil { setStatus(.idle) }
         } catch {
             Self.log.error("manualSync failed: \(String(describing: error), privacy: .public)")
             setStatus(.error(error.localizedDescription))
@@ -130,10 +157,16 @@ public actor SyncEngine {
     private static let accountSystemFieldsKey = "accountSystemFields"
     private static let accountPushedHashKey = "accountPushedHash"
 
+    private static let verifiedAccountKey = "cloudAccountVerified"
+
     private func currentAccountHash() async -> Data? {
         guard let account = try? await database.writer.read({ try AccountRecord.fetchOne($0) }) else { return nil }
+        return Self.hash(account.keyRecord)
+    }
+
+    private static func hash(_ account: AccountCrypto.AccountKeyRecord) -> Data {
         var hasher = SHA256()
-        hasher.update(data: Data(account.id.utf8))
+        hasher.update(data: Data(account.accountID.utf8))
         hasher.update(data: Data(account.email.utf8))
         hasher.update(data: account.kdfSalt)
         hasher.update(data: Data(String(account.kdfIterations).utf8))
@@ -144,7 +177,17 @@ public actor SyncEngine {
         return Data(hasher.finalize())
     }
 
-    private func accountNeedsPush() async -> Bool {
+    /// True when the account row holds a change CloudKit hasn't confirmed. With no
+    /// marker and no recorded push (a fresh sign-in) the server copy is current.
+    private func hasUnpushedAccountChange() async -> Bool {
+        if let marker = try? await database.syncMetaValue(key: AppDatabase.accountLocallyChangedKey), !marker.isEmpty {
+            return true
+        }
+        guard let pushed = (try? await database.syncMetaValue(key: Self.accountPushedHashKey)) ?? nil else { return false }
+        return await currentAccountHash() != pushed
+    }
+
+    func accountNeedsPush() async -> Bool {
         guard let current = await currentAccountHash() else { return false }
         let pushed = (try? await database.syncMetaValue(key: Self.accountPushedHashKey)) ?? nil
         return current != pushed
@@ -155,14 +198,68 @@ public actor SyncEngine {
         return RecordCoder.unarchiveSystemFields(data)
     }
 
-    /// Marks the local account as matching CloudKit: stores the record's system
-    /// fields (etag, for the next UPDATE) and the content hash (so we don't push
-    /// again until the account actually changes).
-    private func noteAccountSynced(systemFields record: CKRecord) async {
-        try? await database.setSyncMetaValue(RecordCoder.archiveSystemFields(record), key: Self.accountSystemFieldsKey)
-        if let hash = await currentAccountHash() {
-            try? await database.setSyncMetaValue(hash, key: Self.accountPushedHashKey)
+    /// Records what CloudKit now holds: the record's system fields (etag, for the
+    /// next UPDATE) and its content hash (so we don't push again until the account
+    /// changes). Hashes the RECORD, not the local row, so a change made while a
+    /// save was in flight still counts as unpushed.
+    func noteAccountSynced(_ record: CKRecord) async {
+        await noteAccountEtag(record)
+        guard let synced = RecordCoder.accountKeyRecord(from: record) else { return }
+        let hash = Self.hash(synced)
+        try? await database.setSyncMetaValue(hash, key: Self.accountPushedHashKey)
+        if await currentAccountHash() == hash {
+            try? await database.removeSyncMetaValues(keys: [AppDatabase.accountLocallyChangedKey])
         }
+    }
+
+    private func noteAccountEtag(_ record: CKRecord) async {
+        try? await database.setSyncMetaValue(RecordCoder.archiveSystemFields(record), key: Self.accountSystemFieldsKey)
+    }
+
+    // MARK: Account identity
+
+    private func localAccountID() async -> String? {
+        (try? await database.writer.read { try AccountRecord.fetchOne($0)?.id }) ?? nil
+    }
+
+    /// Checks that iCloud holds this device's account, or none. The answer is
+    /// remembered, so later launches can start sync offline.
+    func verifyCloudAccount() async -> Bool {
+        guard let localID = await localAccountID() else { return true }
+        let marker = Data(localID.utf8)
+        if (try? await database.syncMetaValue(key: Self.verifiedAccountKey)) == marker { return true }
+        do {
+            if let remote = try await fetchAccount(), remote.accountID != localID {
+                await haltForAccountConflict()
+                return false
+            }
+            try await database.setSyncMetaValue(marker, key: Self.verifiedAccountKey)
+            return true
+        } catch let error as CKError where error.code == .notAuthenticated {
+            setStatus(.accountUnavailable)
+        } catch {
+            setStatus(.error(error.localizedDescription))
+        }
+        return false
+    }
+
+    private func isForeignAccount(_ record: CKRecord) async -> Bool {
+        guard record.recordType == "Account",
+              let incoming = RecordCoder.accountKeyRecord(from: record),
+              let localID = await localAccountID() else { return false }
+        return incoming.accountID != localID
+    }
+
+    /// Stops syncing and forgets everything learned from the other account's zone.
+    private func haltForAccountConflict() async {
+        Self.log.error("iCloud holds a different account; sync halted")
+        hasAccountConflict = true
+        engine = nil
+        deferredRecords = []
+        try? await database.removeSyncMetaValues(keys: [
+            Self.stateKey, Self.accountSystemFieldsKey, Self.accountPushedHashKey, Self.verifiedAccountKey,
+        ])
+        setStatus(.accountConflict)
     }
 
     // MARK: New-device bootstrap
@@ -174,7 +271,15 @@ public actor SyncEngine {
         let db = container.privateCloudDatabase
         let id = CKRecord.ID(recordName: "account", zoneID: CKRecordZone.ID(zoneName: zoneName))
         do {
-            let record = try await db.record(for: id)
+            // Bounded: this runs during app launch and onboarding, which must not
+            // hang on a bad connection.
+            let configuration = CKOperation.Configuration()
+            configuration.qualityOfService = .userInitiated
+            configuration.timeoutIntervalForRequest = 10
+            configuration.timeoutIntervalForResource = 15
+            let record = try await db.configuredWith(configuration: configuration) { db in
+                try await db.record(for: id)
+            }
             return RecordCoder.accountKeyRecord(from: record)
         } catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound {
             return nil
@@ -186,6 +291,9 @@ public actor SyncEngine {
 
 extension SyncEngine: CKSyncEngineDelegate {
     public func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        // Ignore late events from an engine that was stopped or halted, so it
+        // can't write its state token back.
+        guard syncEngine === engine else { return }
         switch event {
         case .stateUpdate(let stateUpdate):
             if let data = try? JSONEncoder().encode(stateUpdate.stateSerialization) {
@@ -195,9 +303,21 @@ extension SyncEngine: CKSyncEngineDelegate {
         case .accountChange(let change):
             switch change.changeType {
             case .signIn:
+                guard await verifyCloudAccount() else {
+                    engine = nil
+                    return
+                }
                 setStatus(.idle)
                 await enqueuePendingChanges()
-            case .signOut, .switchAccounts:
+            case .signOut:
+                // The next sign-in may be a different iCloud account: re-check.
+                try? await database.removeSyncMetaValues(keys: [Self.verifiedAccountKey])
+                setStatus(.accountUnavailable)
+            case .switchAccounts:
+                engine = nil
+                try? await database.removeSyncMetaValues(keys: [
+                    Self.stateKey, Self.accountSystemFieldsKey, Self.accountPushedHashKey, Self.verifiedAccountKey,
+                ])
                 setStatus(.accountUnavailable)
             @unknown default:
                 break
@@ -216,6 +336,12 @@ extension SyncEngine: CKSyncEngineDelegate {
             }
 
         case .fetchedRecordZoneChanges(let changes):
+            // Check before applying anything, so another account's vaults and
+            // items in the same batch never reach the database.
+            for modification in changes.modifications where await isForeignAccount(modification.record) {
+                await haltForAccountConflict()
+                return
+            }
             for modification in changes.modifications {
                 await applyRemoteRecord(modification.record)
             }
@@ -227,7 +353,7 @@ extension SyncEngine: CKSyncEngineDelegate {
             Self.log.info("sent: \(sent.savedRecords.count) saved, \(sent.failedRecordSaves.count) failed, \(sent.deletedRecordIDs.count) deleted")
             for save in sent.savedRecords {
                 if save.recordID.recordName == "account" {
-                    await noteAccountSynced(systemFields: save)
+                    await noteAccountSynced(save)
                 }
                 await markSynced(recordName: save.recordID.recordName)
             }
@@ -270,8 +396,22 @@ extension SyncEngine: CKSyncEngineDelegate {
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
         let scope = context.options.scope
-        let pending = syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }
+        guard syncEngine === engine else { return nil }
+        var pending = syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }
         guard !pending.isEmpty else { return nil }
+        // Send the account by itself first: if it turns out to conflict with
+        // another account, no vault or item has been uploaded yet.
+        let account = CKSyncEngine.PendingRecordZoneChange.saveRecord(recordID("account"))
+        if pending.contains(account) {
+            if await buildRecord(recordName: "account") != nil {
+                pending = [account]
+            } else {
+                // Unbuildable: drop it rather than hold up everything else.
+                syncEngine.state.remove(pendingRecordZoneChanges: [account])
+                pending.removeAll { $0 == account }
+                guard !pending.isEmpty else { return nil }
+            }
+        }
 
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { [weak self] recordID in
             await self?.buildRecord(recordName: recordID.recordName)
@@ -333,13 +473,28 @@ extension SyncEngine: CKSyncEngineDelegate {
             switch record.recordType {
             case "Account":
                 guard let incoming = RecordCoder.accountKeyRecord(from: record) else { return }
+                guard await !isForeignAccount(record) else {
+                    await haltForAccountConflict()
+                    return
+                }
+                if await hasUnpushedAccountChange() {
+                    // This device changed the password or recovery code and hasn't
+                    // pushed it yet. Adopting the server's copy would silently
+                    // bring the old password back, so keep ours and push it on
+                    // top of the server's etag.
+                    await noteAccountEtag(record)
+                    if await accountNeedsPush() {
+                        engine?.state.add(pendingRecordZoneChanges: [.saveRecord(recordID("account"))])
+                    }
+                    return
+                }
                 // Adopt on bootstrap, or a password change that re-wrapped the
                 // master key. The prior key material is backed up first so an
                 // unauthenticated/rolled-back record can't lock the user out.
                 try await database.adoptRemoteAccount(incoming)
                 // Remember the server's etag + that we now match it, so we don't
                 // try to re-insert this account record.
-                await noteAccountSynced(systemFields: record)
+                await noteAccountSynced(record)
 
             case "Vault":
                 guard let vault = RecordCoder.vaultRecord(from: record) else { return }
@@ -451,6 +606,9 @@ extension SyncEngine: CKSyncEngineDelegate {
             guard let serverRecord = failure.error.serverRecord else { return }
             // Re-apply LWW against the server copy, then retry on top of it.
             await applyRemoteRecord(serverRecord)
+            // An account save either re-queued itself above, was superseded by the
+            // server's copy, or halted sync. Never retry it blindly.
+            if failure.record.recordType == "Account" { return }
             if failure.record.recordType == "Item",
                let id = failure.record.recordID.recordName.dropPrefixOrNil("item-") {
                 let stillPending = (try? await database.writer.read { db in

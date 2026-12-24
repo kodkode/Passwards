@@ -383,7 +383,7 @@ private nonisolated func gaugeGeometry(_ rect: CGRect) -> (center: CGPoint, r: C
     return (CGPoint(x: rect.midX, y: r + rect.width * 0.06), r)
 }
 
-private struct GaugeArc: Shape {
+private nonisolated struct GaugeArc: Shape {
     let startDeg: Double, sweepDeg: Double
     func path(in rect: CGRect) -> Path {
         let (center, r) = gaugeGeometry(rect)
@@ -394,7 +394,7 @@ private struct GaugeArc: Shape {
     }
 }
 
-private struct GaugeTicks: Shape {
+private nonisolated struct GaugeTicks: Shape {
     let startDeg: Double, sweepDeg: Double, count: Int
     func path(in rect: CGRect) -> Path {
         let (center, r) = gaugeGeometry(rect)
@@ -409,7 +409,7 @@ private struct GaugeTicks: Shape {
     }
 }
 
-private struct GaugePointer: Shape {
+private nonisolated struct GaugePointer: Shape {
     let startDeg: Double, sweepDeg: Double, fraction: Double, stroke: CGFloat
     func path(in rect: CGRect) -> Path {
         let (center, r) = gaugeGeometry(rect)

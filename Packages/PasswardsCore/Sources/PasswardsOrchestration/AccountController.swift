@@ -61,6 +61,9 @@ public final class AccountController {
     private let autoLock: any AutoLockService
     private let pasteboard: any PasteboardService
     private let appGroupIdentifier: String?
+    private let remoteAccountLookup: RemoteAccountLookup
+
+    public typealias RemoteAccountLookup = @MainActor () async throws -> AccountCrypto.AccountKeyRecord?
 
     /// Wired by the app to shed/refresh its decrypted vault view-model. The
     /// overview cache + edit draft live there, not here.
@@ -71,12 +74,14 @@ public final class AccountController {
         sync: SyncController,
         autoLock: any AutoLockService,
         pasteboard: any PasteboardService,
-        appGroupIdentifier: String? = nil
+        appGroupIdentifier: String? = nil,
+        remoteAccountLookup: @escaping RemoteAccountLookup = { try await SyncController.fetchRemoteAccount() }
     ) {
         self.sync = sync
         self.autoLock = autoLock
         self.pasteboard = pasteboard
         self.appGroupIdentifier = appGroupIdentifier
+        self.remoteAccountLookup = remoteAccountLookup
     }
 
     /// One-time setup: open the vault and wire auto-lock. The app shell does the
@@ -174,9 +179,24 @@ public final class AccountController {
         public let email: String
     }
 
+    public enum CreateAccountError: Error {
+        /// This iCloud account already holds a Passwards account. A second one
+        /// can't sync, so the UI should steer the user to signing in instead.
+        case accountExistsInICloud
+    }
+
+    /// Whether iCloud already holds a Passwards account. False when iCloud can't be
+    /// reached, so an offline Mac can still onboard; `SyncEngine` repeats the check
+    /// before it moves any data.
+    public func cloudHasAccount() async -> Bool {
+        ((try? await remoteAccountLookup()) ?? nil) != nil
+    }
+
     /// Creates the account, default vault, and stores the Secret Key in the
-    /// Keychain. Runs key derivation off the main thread.
-    public func createAccount(email: String, password: String) async throws -> OnboardingResult {
+    /// Keychain. Runs key derivation off the main thread. Refuses when iCloud
+    /// already holds an account unless `allowingSeparateAccount` is set; the new
+    /// account then stays on this device only.
+    public func createAccount(email: String, password: String, allowingSeparateAccount: Bool = false) async throws -> OnboardingResult {
         guard let vaultRepository else { throw CryptoError.decryptionFailed }
         // Never overwrite an existing vault. Onboarding should only be reachable on a
         // pristine database, but guard here too: if any account row exists, refuse
@@ -184,6 +204,9 @@ public final class AccountController {
         // not generated/written until after this check passes.
         guard try await !vaultRepository.hasAccount() else {
             throw VaultRepositoryError.databaseNotEmpty
+        }
+        if !allowingSeparateAccount, await cloudHasAccount() {
+            throw CreateAccountError.accountExistsInICloud
         }
         let new = try await Task.detached(priority: .userInitiated) {
             try AccountCrypto.createAccount(email: email, password: password)
@@ -298,7 +321,7 @@ public final class AccountController {
             )
         }.value
 
-        try await vaultRepository.saveAccount(newRecord)
+        try await vaultRepository.saveAccount(newRecord, locallyChanged: true)
         self.account = try await vaultRepository.account()
         UserDefaults.standard.set(Date(), forKey: SettingsKeys.lastPasswordUnlock)
         // Push the re-wrapped account record to iCloud (if sync is active).
@@ -419,7 +442,7 @@ public final class AccountController {
             )
         }.value
 
-        try await vaultRepository.saveAccount(newRecord)
+        try await vaultRepository.saveAccount(newRecord, locallyChanged: true)
         self.account = try await vaultRepository.account()
         await keyStore.setMasterKey(masterBox.key)
         needsSecretKeyEntry = false
@@ -507,10 +530,10 @@ public final class AccountController {
         accountToStore.recoveryEnabled = newKeyRecord.recoveryEnabled
         accountToStore.recoveryBlob = newKeyRecord.recoveryBlob
         accountToStore.encRecoveryCode = newKeyRecord.encRecoveryCode
-        try await applyRestore(accountToStore: accountToStore, contents: contents, masterKey: recovered.master.key, secretKey: recovered.secret)
+        try await applyRestore(accountToStore: accountToStore, contents: contents, masterKey: recovered.master.key, secretKey: recovered.secret, passwordChanged: true)
     }
 
-    private func applyRestore(accountToStore: AccountRecord, contents: BackupContents, masterKey: SymmetricKey, secretKey: SecretKey) async throws {
+    private func applyRestore(accountToStore: AccountRecord, contents: BackupContents, masterKey: SymmetricKey, secretKey: SecretKey, passwordChanged: Bool = false) async throws {
         guard let database, let attachmentStore, let vaultRepository else { throw BackupRestoreError.notUnlocked }
         // Tear down any running sync engine first, and AWAIT it so the old engine
         // is fully released before we wipe its state token. `restore` clears the
@@ -523,6 +546,9 @@ public final class AccountController {
         await sync.stop()
         let store = BackupStore(database: database, attachmentsDirectory: attachmentStore.directory)
         try await store.restore(account: accountToStore, contents: contents)
+        // Restore wiped the sync state; without this mark the first sync would
+        // replace the password just chosen with the server's older one.
+        if passwordChanged { try await database.markAccountLocallyChanged() }
         try KeychainStore.saveSecretKey(secretKey, accountID: accountToStore.id)
         // Biometrics' per-device Secure-Enclave wrap may no longer match the
         // restored master key, so reset it; the user can re-enroll while unlocked.

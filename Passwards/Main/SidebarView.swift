@@ -194,6 +194,10 @@ struct SidebarView: View {
             Image(systemName: "icloud.slash")
                 .foregroundStyle(.secondary)
                 .help("iCloud account unavailable")
+        case .accountConflict:
+            Image(systemName: "exclamationmark.icloud")
+                .foregroundStyle(.orange)
+                .help("Sync is off: iCloud has a different Passwards account")
         }
     }
 

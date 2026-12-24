@@ -831,6 +831,7 @@ struct AdvancedSettingsView: View {
         case .syncing: "Syncing…"
         case .error(let message): "Error: \(message)"
         case .accountUnavailable: "iCloud account unavailable"
+        case .accountConflict: "Off: iCloud has a different Passwards account"
         }
     }
 

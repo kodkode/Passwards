@@ -117,11 +117,18 @@ public struct ItemRepository: Sendable {
         )
     }
 
+    /// Every item row except those in another account's vaults.
+    private func readableRecords() async throws -> [ItemRecord] {
+        let (vaults, records) = try await database.writer.read { db in
+            (try VaultRecord.fetchAll(db), try ItemRecord.fetchAll(db))
+        }
+        let foreign = try await keyStore.foreignVaultIDs(in: vaults)
+        return records.filter { !foreign.contains($0.vaultId) }
+    }
+
     /// Decrypts all overviews (the unlock-time cache).
     public func allSummaries() async throws -> [ItemSummary] {
-        let records = try await database.writer.read { db in
-            try ItemRecord.fetchAll(db)
-        }
+        let records = try await readableRecords()
         var summaries: [ItemSummary] = []
         summaries.reserveCapacity(records.count)
         for record in records {
@@ -142,9 +149,7 @@ public struct ItemRepository: Sendable {
     /// Fully decrypts every item (overview + details). Used by Watchtower and
     /// export; run off the main thread.
     public func allItems() async throws -> [VaultItem] {
-        let records = try await database.writer.read { db in
-            try ItemRecord.fetchAll(db)
-        }
+        let records = try await readableRecords()
         var items: [VaultItem] = []
         items.reserveCapacity(records.count)
         for record in records {

@@ -114,8 +114,8 @@ final class AppState {
         if core.phase == .locked, NSApp.isActive { core.promptBiometricIfAppropriate() }
     }
 
-    func createAccount(email: String, password: String) async throws -> OnboardingResult {
-        try await core.createAccount(email: email, password: password)
+    func createAccount(email: String, password: String, allowingSeparateAccount: Bool = false) async throws -> OnboardingResult {
+        try await core.createAccount(email: email, password: password, allowingSeparateAccount: allowingSeparateAccount)
     }
     func finishOnboarding() { core.finishOnboarding() }
     func signInToExistingAccount(remote: AccountCrypto.AccountKeyRecord, password: String, typedSecretKey: String) async throws {

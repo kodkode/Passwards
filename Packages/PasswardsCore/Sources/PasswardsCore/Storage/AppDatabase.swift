@@ -178,6 +178,30 @@ public struct AppDatabase: Sendable {
         }
     }
 
+    /// Set while the account row holds a change made on THIS device (new password,
+    /// recovery code on/off) that CloudKit hasn't confirmed yet. Sync must not
+    /// replace the row with the server's older copy while it is set.
+    static let accountLocallyChangedKey = "accountLocallyChanged"
+
+    static func markAccountLocallyChanged(_ db: Database) throws {
+        try db.execute(
+            sql: "INSERT INTO syncMeta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            arguments: [accountLocallyChangedKey, Data([1])]
+        )
+    }
+
+    public func markAccountLocallyChanged() async throws {
+        try await writer.write { try Self.markAccountLocallyChanged($0) }
+    }
+
+    func removeSyncMetaValues(keys: [String]) async throws {
+        try await writer.write { db in
+            for key in keys {
+                try db.execute(sql: "DELETE FROM syncMeta WHERE key = ?", arguments: [key])
+            }
+        }
+    }
+
     // MARK: Account key adoption (with recovery backup)
 
     public static let maxAccountKeyBackups = 10

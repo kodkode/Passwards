@@ -187,7 +187,7 @@ struct DefaultAvatarView: View {
         }
     }
 
-    private struct ShoulderShape: Shape {
+    private nonisolated struct ShoulderShape: Shape {
         func path(in rect: CGRect) -> Path {
             var path = Path()
             path.move(to: CGPoint(x: rect.minX, y: rect.maxY))

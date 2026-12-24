@@ -112,7 +112,7 @@ private struct NoteGlyph: View {
 }
 
 /// Sheet with the top-right corner cut off.
-private struct NotchedSheet: Shape {
+private nonisolated struct NotchedSheet: Shape {
     var foldFraction: CGFloat
     func path(in rect: CGRect) -> Path {
         let fold = rect.width * foldFraction
@@ -127,7 +127,7 @@ private struct NotchedSheet: Shape {
     }
 }
 
-private struct FoldTriangle: Shape {
+private nonisolated struct FoldTriangle: Shape {
     var foldFraction: CGFloat
     func path(in rect: CGRect) -> Path {
         let fold = rect.width * foldFraction
@@ -318,7 +318,7 @@ private struct EnvelopeGlyph: View {
             .shadow(color: .black.opacity(0.25), radius: s * 0.02, y: s * 0.015)
     }
 
-    private struct FlapShape: Shape {
+    private nonisolated struct FlapShape: Shape {
         func path(in rect: CGRect) -> Path {
             var path = Path()
             path.move(to: CGPoint(x: rect.minX, y: rect.minY))

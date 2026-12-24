@@ -230,6 +230,7 @@ struct IOSSettingsSheet: View {
         case .syncing: return "Syncing…"
         case .error(let message): return message
         case .accountUnavailable: return "iCloud unavailable"
+        case .accountConflict: return "Off: iCloud has a different account"
         }
     }
 
@@ -237,7 +238,7 @@ struct IOSSettingsSheet: View {
         switch core.sync.status {
         case .idle: return Theme.label
         case .syncing: return Theme.accent
-        case .error, .accountUnavailable: return Theme.danger
+        case .error, .accountUnavailable, .accountConflict: return Theme.danger
         case .disabled: return Theme.label
         }
     }

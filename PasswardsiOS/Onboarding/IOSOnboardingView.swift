@@ -27,6 +27,7 @@ struct IOSOnboardingView: View {
     @State private var errorMessage: String?
     @State private var result: AccountController.OnboardingResult?
     @State private var savedKitConfirmed = false
+    @State private var existingAccountAlertShown = false
 
     private var passwordScore: PasswordStrength.Score { PasswordStrength.score(password) }
     private var createValid: Bool { email.contains("@") && password.count >= 10 && password == confirmPassword }
@@ -41,6 +42,13 @@ struct IOSOnboardingView: View {
             case .faceID: formScreen { faceIDStep }
             case .signIn: formScreen { signIn }
             }
+        }
+        .alert("You already have an account", isPresented: $existingAccountAlertShown) {
+            Button("Sign In") { password = ""; step = .signIn }
+            Button("Create Separate Account", role: .destructive) { create(allowingSeparateAccount: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This iCloud account already has a Passwards vault. Sign in to use it here. If you create a separate account instead, it stays on this iPhone and won’t sync.")
         }
     }
 
@@ -137,7 +145,7 @@ struct IOSOnboardingView: View {
             HStack {
                 Button("Back") { step = .welcome }.foregroundStyle(Theme.label)
                 Spacer()
-                Button(action: create) {
+                Button { create() } label: {
                     if isWorking { ProgressView().tint(Theme.accentText) } else { Text("Continue").font(Theme.text(16, .bold)) }
                 }
                 .buttonStyle(PrimaryPill()).disabled(!createValid || isWorking)
@@ -145,14 +153,21 @@ struct IOSOnboardingView: View {
         }
     }
 
-    private func create() {
+    private func create(allowingSeparateAccount: Bool = false) {
         errorMessage = nil
         guard passwordScore >= .fair else {
             errorMessage = "That password is too weak to protect a vault. Add more words or characters."; return
         }
         isWorking = true
         Task {
-            do { result = try await core.createAccount(email: email, password: password); step = .secretKey }
+            do {
+                result = try await core.createAccount(
+                    email: email, password: password, allowingSeparateAccount: allowingSeparateAccount
+                )
+                step = .secretKey
+            } catch AccountController.CreateAccountError.accountExistsInICloud {
+                existingAccountAlertShown = true
+            }
             catch { errorMessage = "Account creation failed: \(error.localizedDescription)" }
             isWorking = false
         }

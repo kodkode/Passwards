@@ -21,6 +21,7 @@ public final class SyncController {
         case syncing
         case error(String)
         case accountUnavailable
+        case accountConflict // iCloud holds a different Passwards account
     }
 
     public private(set) var status: DisplayStatus = .disabled
@@ -80,14 +81,16 @@ public final class SyncController {
                     case .syncing: self.status = .syncing
                     case .error(let message): self.status = .error(message)
                     case .accountUnavailable: self.status = .accountUnavailable
+                    case .accountConflict: self.status = .accountConflict
                     }
                     if wasSyncing && self.status == .idle {
                         self.onRemoteChanges?()
                     }
                 }
             }
+            // The engine reports its own outcome (idle, error, conflict).
+            status = .syncing
             await engine.start()
-            status = .idle
         }
         await engine?.manualSync()
     }

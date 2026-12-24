@@ -72,7 +72,9 @@ public struct VaultRepository: Sendable {
         }
     }
 
-    public func saveAccount(_ record: AccountCrypto.AccountKeyRecord) async throws {
+    /// Pass `locallyChanged: true` when the record carries a change made on this
+    /// device, so sync pushes it instead of reverting to the server's copy.
+    public func saveAccount(_ record: AccountCrypto.AccountKeyRecord, locallyChanged: Bool = false) async throws {
         try await database.writer.write { db in
             // Preserve the original creation date if a row already exists.
             let createdAt = try AccountRecord.fetchOne(db)?.createdAt ?? Date()
@@ -88,6 +90,7 @@ public struct VaultRepository: Sendable {
                 encRecoveryCode: record.encRecoveryCode
             )
             try row.save(db)
+            if locallyChanged { try AppDatabase.markAccountLocallyChanged(db) }
         }
     }
 
@@ -99,6 +102,7 @@ public struct VaultRepository: Sendable {
                 sql: "UPDATE account SET recoveryEnabled = 1, recoveryBlob = ?, encRecoveryCode = ? WHERE id = ?",
                 arguments: [recoveryBlob, encRecoveryCode, accountID]
             )
+            try AppDatabase.markAccountLocallyChanged(db)
         }
     }
 
@@ -112,6 +116,7 @@ public struct VaultRepository: Sendable {
                 sql: "UPDATE account SET recoveryEnabled = 0, recoveryBlob = ?, encRecoveryCode = ? WHERE id = ?",
                 arguments: [tombstone, tombstone, accountID]
             )
+            try AppDatabase.markAccountLocallyChanged(db)
         }
     }
 
@@ -151,12 +156,14 @@ public struct VaultRepository: Sendable {
     }
 
     /// Decrypts and returns all vaults. Also primes the KeyStore vault-key cache.
+    /// Vaults belonging to a different account are left out (see `foreignVaultIDs`).
     public func allVaults() async throws -> [Vault] {
         let records = try await database.writer.read { db in
             try VaultRecord.order(Column("createdAt")).fetchAll(db)
         }
+        let foreign = try await keyStore.foreignVaultIDs(in: records)
         var vaults: [Vault] = []
-        for record in records {
+        for record in records where !foreign.contains(record.id) {
             let key = try await keyStore.vaultKey(vaultID: record.id, encVaultKey: record.encVaultKey)
             let attributes = try EncryptedBlob.open(VaultAttributes.self, from: record.encAttributes, key: key, aad: "vaultAttrs:\(record.id)")
             vaults.append(Vault(id: record.id, attributes: attributes, createdAt: record.createdAt))

@@ -24,6 +24,7 @@ struct OnboardingFlow: View {
     @State private var errorMessage: String?
     @State private var result: AppState.OnboardingResult?
     @State private var savedKitConfirmed = false
+    @State private var existingAccountAlertShown = false
 
     var body: some View {
         ZStack {
@@ -44,6 +45,13 @@ struct OnboardingFlow: View {
         .frame(minWidth: 760, minHeight: 560)
         .sheet(item: $restoreChoice) { chosen in
             RestoreBackupSheet(appState: appState, fileData: chosen.data, header: chosen.file)
+        }
+        .alert("You already have an account", isPresented: $existingAccountAlertShown) {
+            Button("Sign In") { password = ""; step = .signIn }
+            Button("Create Separate Account", role: .destructive) { create(allowingSeparateAccount: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This iCloud account already has a Passwards vault. Sign in to use it here. If you create a separate account instead, it stays on this Mac and won’t sync.")
         }
     }
 
@@ -287,7 +295,7 @@ struct OnboardingFlow: View {
         email.contains("@") && password.count >= 10 && password == confirmPassword
     }
 
-    private func create() {
+    private func create(allowingSeparateAccount: Bool = false) {
         errorMessage = nil
         guard passwordScore >= .fair else {
             errorMessage = "That password is too weak to protect a vault. Add more words or characters."
@@ -296,8 +304,12 @@ struct OnboardingFlow: View {
         isCreating = true
         Task {
             do {
-                result = try await appState.createAccount(email: email, password: password)
+                result = try await appState.createAccount(
+                    email: email, password: password, allowingSeparateAccount: allowingSeparateAccount
+                )
                 step = .secretKey
+            } catch AccountController.CreateAccountError.accountExistsInICloud {
+                existingAccountAlertShown = true
             } catch {
                 errorMessage = "Account creation failed: \(error.localizedDescription)"
             }
