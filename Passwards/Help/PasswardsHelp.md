@@ -184,7 +184,7 @@ To make changes, click **Edit** (the pencil) in the toolbar or press **⌘E**. Y
 - Right-click a field for a **Copy** option, plus, on a Login's website field, **Open & Fill** and **Open in Browser** (other website fields just offer **Open in Browser**).
 - In the item list, right-click a Login for quick **Copy Username** and **Copy Password**, plus **Copy One-Time Password** when the item has a one-time code.
 
-> Copied passwords and other secrets are automatically cleared from the clipboard after a short time (90 seconds by default — adjustable under **Settings → Clear copied secrets after**), and immediately when you lock Passwards.
+> Copied passwords and other secrets are automatically cleared from the clipboard after a short time (90 seconds by default — adjustable under **Settings → Clear copied secrets after**), and immediately when you lock Passwards. Text you select and copy yourself (⌘C) is protected the same way.
 
 ### Revealing concealed fields
 
@@ -819,9 +819,11 @@ Passwards matches logins to the website you're on by its domain. Open a sign-in 
 
 1. Click the **Passwards** toolbar icon.
 2. Logins that match the current site appear under **Suggestions**. Below them, **All Logins** lists everything else, and a search box at the top filters across all of them.
-3. Click **Fill** on a suggested login to drop the username and password into the page's sign-in form.
+3. Click **Fill** on a suggested login, then approve with **Touch ID** (or your login password). Passwards puts the username and password into the page's sign-in form.
 
-You can also click **Copy** on any login to copy its password to the clipboard.
+You can also click **Copy** on any login to copy its password to the clipboard. This asks for Touch ID too.
+
+> Passwards asks every time so that no other program on your Mac can quietly read your logins through the browser. If a request appears that you didn't start, choose **Cancel**.
 
 > Filling on a page is limited to logins whose website actually matches that page. A login from a different site won't be filled into the page you're on — though you can still copy any login from the popup.
 

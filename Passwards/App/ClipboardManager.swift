@@ -10,7 +10,12 @@ enum ClipboardManager {
     /// `changeCount` of the most recent concealed (secret) copy we made. Lets
     /// `clearOnLock()` wipe a copied password/Secret Key without clobbering
     /// unrelated clipboard contents the user copied afterwards.
-    private(set) static var lastConcealedChangeCount: Int?
+    /// Stored, so the next launch can clear it after a crash.
+    private(set) static var lastConcealedChangeCount: Int? {
+        get { UserDefaults.standard.object(forKey: changeCountKey) as? Int }
+        set { UserDefaults.standard.set(newValue, forKey: changeCountKey) }
+    }
+    private static let changeCountKey = "lastConcealedChangeCount"
 
     static var clearAfterSeconds: Int {
         UserDefaults.standard.object(forKey: SettingsKeys.clipboardClearSeconds) as? Int ?? 90
@@ -42,8 +47,33 @@ enum ClipboardManager {
     /// contents copied since are left untouched.
     static func clearOnLock() {
         defer { lastConcealedChangeCount = nil }
+        // The type check matters after a restart, when the count starts over.
         guard let changeCount = lastConcealedChangeCount,
-              NSPasteboard.general.changeCount == changeCount else { return }
+              NSPasteboard.general.changeCount == changeCount,
+              NSPasteboard.general.types?.contains(concealedType) == true else { return }
         NSPasteboard.general.clearContents()
+    }
+
+    /// Protects text the user selects and copies (⌘C, ⌘X, or a menu), such as a
+    /// password in the editor. We can't tell what the text is, so all of it is
+    /// treated as secret.
+    static func protectManualCopies() {
+        var countBefore: Int?
+        func observe(_ name: Notification.Name, _ action: @escaping @MainActor () -> Void) {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
+                guard let selector = (note.userInfo?["MenuItem"] as? NSMenuItem)?.action,
+                      selector == #selector(NSText.copy(_:)) || selector == #selector(NSText.cut(_:)) else { return }
+                MainActor.assumeIsolated(action) // menus only run on the main thread
+            }
+        }
+        observe(NSMenu.willSendActionNotification) { countBefore = NSPasteboard.general.changeCount }
+        observe(NSMenu.didSendActionNotification) {
+            defer { countBefore = nil }
+            let pasteboard = NSPasteboard.general
+            guard let before = countBefore, pasteboard.changeCount != before,
+                  pasteboard.types?.contains(concealedType) != true,
+                  let text = pasteboard.string(forType: .string) else { return }
+            copy(text, concealed: true)
+        }
     }
 }

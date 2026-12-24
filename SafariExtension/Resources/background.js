@@ -91,6 +91,13 @@ async function pairingFromShared(sharedSecret, extPub, appPub) {
   return { secret, code };
 }
 
+// The app commits to its key before seeing ours, so nobody in between can search
+// for keys that make both 6-digit codes match. Mirrors BrowserChannelCrypto.
+async function pairingCommitment(appPub) {
+  const input = concatBytes(enc.encode("2pw-pairing-commit-v2"), appPub);
+  return b64.encode(await crypto.subtle.digest("SHA-256", input));
+}
+
 async function sessionKeysFromShared(sharedSecret, pairingSecret, extEphPub, appEphPub) {
   const material = await hkdf(
     sharedSecret, pairingSecret,
@@ -143,12 +150,18 @@ async function pair(onCode) {
 
   const port = connectPort();
   try {
-    postRaw(port, { type: "pair-request", cid, publicKey: b64.encode(extPub) });
+    postRaw(port, { type: "pair-request", cid });
+    const commit = await nextFromPort(port);
+    if (commit.type === "error") throw new Error(commit.message);
+    if (commit.type !== "pair-commit" || !commit.commitment) throw new Error("unexpected " + commit.type);
+
+    postRaw(port, { type: "pair-key", cid, publicKey: b64.encode(extPub) });
     const response = await nextFromPort(port);
     if (response.type === "error") throw new Error(response.message);
     if (response.type !== "pair-response") throw new Error("unexpected " + response.type);
 
     const appPub = b64.decode(response.publicKey);
+    if (await pairingCommitment(appPub) !== commit.commitment) throw new Error("the connection was tampered with");
     const shared = await x25519SharedSecret(keyPair.privateKey, appPub);
     const { secret, code } = await pairingFromShared(shared, extPub, appPub);
     onCode?.(code);
@@ -248,7 +261,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       // A page's content script can only act on its own URL — it must not be
       // able to request credentials (or save logins) for other sites. Prefer
       // sender.url: the tab's URL may already belong to the next page.
-      if (sender.tab && ["query", "fill-credentials", "save-login", "pending-fill"].includes(message.cmd)) {
+      if (sender.tab && ["check-login", "save-login", "pending-fill"].includes(message.cmd)) {
         message.url = sender.url ?? sender.tab.url;
       }
       switch (message.cmd) {
@@ -265,12 +278,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return sendResponse({ ok: true });
         }
         case "query": {
+          if (sender.tab) return sendResponse({ error: "not allowed" }); // popup only
           const result = await rpc("credentials.query", { url: message.url });
           return sendResponse(result);
         }
-        case "fill-credentials": {
-          const result = await rpc("credentials.fill", { url: message.url, itemID: message.itemID });
-          return sendResponse(result);
+        case "fill-tab": {
+          // Popup only. Done here because the popup closes as soon as the app
+          // asks for Touch ID. The tab may have moved to another site by then;
+          // the page refuses the fill unless its origin is still this one.
+          if (sender.tab) return sendResponse({ error: "not allowed" });
+          const creds = await rpc("credentials.fill", { url: message.url, itemID: message.itemID });
+          if (creds.password == null) return sendResponse({ error: creds.error ?? "Passwards is locked" });
+          return sendResponse(await chrome.tabs.sendMessage(message.tabId, {
+            cmd: "fill-form", origin: new URL(message.url).origin,
+            username: creds.username, password: creds.password,
+          }));
+        }
+        case "check-login": {
+          return sendResponse(await rpc("login.check", {
+            url: message.url, username: message.username, password: message.password,
+          }));
         }
         case "copy-password": {
           // Popup only. The app writes the clipboard; no password comes back.

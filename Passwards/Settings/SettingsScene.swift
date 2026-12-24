@@ -302,7 +302,6 @@ struct EmergencyKitSheet: View {
                 HStack {
                     Text(key.formatted)
                         .font(.system(.callout, design: .monospaced).weight(.semibold))
-                        .textSelection(.enabled)
                     Spacer()
                     Button {
                         ClipboardManager.copy(key.formatted, concealed: true)
@@ -490,7 +489,6 @@ struct RecoveryCodeSheet: View {
                 HStack {
                     Text(code)
                         .font(.system(.callout, design: .monospaced).weight(.semibold))
-                        .textSelection(.enabled)
                     Spacer()
                     Button {
                         ClipboardManager.copy(code, concealed: true)

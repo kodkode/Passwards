@@ -30,6 +30,8 @@ private final class FakeAppSide: BrowserBridgeDelegate, BrowserPairingStore, @un
             return BrowserResponse(id: request.id, username: "michael", password: "hunter2")
         case .credentialsCopy:
             return BrowserResponse(id: request.id)
+        case .loginCheck:
+            return BrowserResponse(id: request.id, matches: [])
         case .loginSave:
             return BrowserResponse(id: request.id, savedItemID: "item-2")
         case .fillPending:
@@ -116,10 +118,14 @@ struct BrowserBridgeServerTests {
         let staticKey = Curve25519.KeyAgreement.PrivateKey()
         let staticPub = staticKey.publicKey.rawRepresentation
 
+        let commit = try await client.roundTrip(BrowserWireMessage(type: .pairRequest, cid: cid))
+        #expect(commit.type == .pairCommit)
+        #expect(commit.publicKey == nil) // revealed only after ours is sent
         let response = try await client.roundTrip(
-            BrowserWireMessage(type: .pairRequest, cid: cid, publicKey: staticPub.base64EncodedString()))
+            BrowserWireMessage(type: .pairKey, cid: cid, publicKey: staticPub.base64EncodedString()))
         #expect(response.type == .pairResponse)
         let appPub = Data(base64Encoded: response.publicKey!)!
+        #expect(commit.commitment == BrowserChannelCrypto.commitment(toAppPublicKey: appPub).base64EncodedString())
         let (secret, code) = try BrowserChannelCrypto.pairing(
             myPrivateKey: staticKey, peerPublicKey: appPub,
             extensionPublicKey: staticPub, appPublicKey: appPub)
@@ -272,14 +278,20 @@ struct BrowserBridgeServerTests {
         let app = FakeAppSide()
         app.approvalDelay = .milliseconds(200)
         let server = BrowserBridgeServer(socketPath: tempSocketPath(), delegate: app, pairings: app)
-        func request() -> (key: Data, message: BrowserWireMessage) {
+        func newKey(cid: String) -> (key: Data, message: BrowserWireMessage) {
             let key = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
-            return (key, BrowserWireMessage(type: .pairRequest, cid: "shared", publicKey: key.base64EncodedString()))
+            return (key, BrowserWireMessage(type: .pairKey, cid: cid, publicKey: key.base64EncodedString()))
         }
-        let real = request(), attacker = request()
+        let real = newKey(cid: "shared")
 
+        #expect(await server.handle(real.message).type == .error) // no commitment asked for
+        #expect(await server.handle(BrowserWireMessage(type: .pairRequest, cid: "shared")).type == .pairCommit)
         #expect(await server.handle(real.message).type == .pairResponse)
-        #expect(await server.handle(attacker.message).type == .error)
+        #expect(await server.handle(BrowserWireMessage(type: .pairRequest, cid: "shared")).type == .error)
+        #expect(await server.handle(newKey(cid: "shared").message).type == .error)
+        // Nor stack up a second prompt under another cid.
+        #expect(await server.handle(BrowserWireMessage(type: .pairRequest, cid: "other")).type == .pairCommit)
+        #expect(await server.handle(newKey(cid: "other").message).type == .error)
 
         for _ in 0..<100 where app.lock.withLock({ app.pairings.isEmpty }) {
             try await Task.sleep(for: .milliseconds(20))

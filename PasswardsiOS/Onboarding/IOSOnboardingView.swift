@@ -186,7 +186,7 @@ struct IOSOnboardingView: View {
                     Button { IOSPasteboardService().copy(result.secretKey.formatted, concealed: true) } label: {
                         Label("Copy", systemImage: "doc.on.doc")
                     }
-                    ShareLink(item: result.secretKey.formatted) { Label("Share", systemImage: "square.and.arrow.up") }
+                    IOSEmergencyKitShareLink(email: result.email, secretKey: result.secretKey)
                 }
                 .font(Theme.text(14, .medium)).tint(Theme.accent)
             }

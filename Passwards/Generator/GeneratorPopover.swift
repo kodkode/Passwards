@@ -41,7 +41,6 @@ struct GeneratorPopover: View {
                 Text(Theme.coloredPassword(password, font: .title3.monospaced()))
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
                 Button {
                     regenerate()
                 } label: {

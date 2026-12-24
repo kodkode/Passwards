@@ -152,14 +152,12 @@
     } catch { return; }
     if (!state?.paired || state.locked) return;
 
-    const query = await chrome.runtime.sendMessage({ cmd: "query", url: captured.url });
-    const existing = (query?.matches ?? []).find((m) => m.username === captured.username);
+    // The app compares the passwords, so the saved one never comes here.
+    const check = await chrome.runtime.sendMessage({ cmd: "check-login", ...captured });
+    if (!check?.matches) return;
+    const [existing] = check.matches;
     if (existing) {
-      // Only offer an update if the password actually changed.
-      const current = await chrome.runtime.sendMessage({
-        cmd: "fill-credentials", url: captured.url, itemID: existing.itemID,
-      });
-      if (!current || current.password === captured.password) return;
+      if (check.unchanged) return;
       showBanner(`Update password for “${existing.title}” in Passwards?`, "Update", async () => {
         await chrome.runtime.sendMessage({ cmd: "save-login", ...captured });
       });

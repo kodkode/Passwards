@@ -1,8 +1,8 @@
 import AppKit
 import LocalAuthentication
 
-/// User authorization for sensitive local actions (SSH signatures, CLI secret
-/// reads). Touch ID with login-password fallback; an explicit Allow/Deny alert
+/// User authorization for sensitive local actions (SSH signatures, CLI and
+/// browser secret reads). Touch ID with login-password fallback; an explicit Allow/Deny alert
 /// if neither device-auth is available. Shared so every consent prompt looks
 /// and behaves the same.
 @MainActor

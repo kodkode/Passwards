@@ -118,7 +118,9 @@ final class AppState {
     }
 
     func createAccount(email: String, password: String, allowingSeparateAccount: Bool = false) async throws -> OnboardingResult {
-        try await core.createAccount(email: email, password: password, allowingSeparateAccount: allowingSeparateAccount)
+        let result = try await core.createAccount(email: email, password: password, allowingSeparateAccount: allowingSeparateAccount)
+        core.startAutoLockDuringOnboarding() // the Secret Key is on screen next
+        return result
     }
     func finishOnboarding() { core.finishOnboarding() }
     func signInToExistingAccount(remote: AccountCrypto.AccountKeyRecord, password: String, typedSecretKey: String) async throws {

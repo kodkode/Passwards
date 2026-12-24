@@ -131,15 +131,10 @@ function addSection(title, rows, fillable) {
 }
 
 async function fill(match) {
-  const creds = await send({ cmd: "fill-credentials", url: activeTab.url, itemID: match.itemID });
-  if (creds?.password == null) return;
-  // The tab may have moved to another site since the popup opened; the page
-  // refuses the fill unless it is still the one these credentials are for.
-  await chrome.tabs.sendMessage(activeTab.id, {
-    cmd: "fill-form", origin: new URL(activeTab.url).origin,
-    username: creds.username, password: creds.password,
-  });
-  window.close();
+  const result = await send({ cmd: "fill-tab", tabId: activeTab.id, url: activeTab.url, itemID: match.itemID });
+  // Usually gone by now: the popup closes when the app asks for Touch ID.
+  if (result?.filled) return window.close();
+  footerEl.textContent = `Not filled: ${result?.reason ?? result?.error ?? "unknown error"}`;
 }
 
 searchEl.addEventListener("input", render);

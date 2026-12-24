@@ -32,6 +32,13 @@ public enum BrowserChannelCrypto {
 
     // MARK: Pairing
 
+    /// The app sends this before it sees the extension's key, and its own key only
+    /// afterwards. Someone in between must therefore pick their keys blind, so they
+    /// can't search for ones that make both 6-digit codes match.
+    public static func commitment(toAppPublicKey key: Data) -> Data {
+        Data(SHA256.hash(data: Data("2pw-pairing-commit-v2".utf8) + key))
+    }
+
     /// Both sides call this with the two static public keys; the keys are
     /// ordered by role so both derive identical results.
     /// The 6-digit code is displayed in the app AND the extension; the user

@@ -84,6 +84,9 @@ public actor BrowserBridgeServer {
     private var connectionTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var sessions: [String: Session] = [:]
     private var pendingPairings: [String: PendingPairing] = [:]
+    /// App keys committed to but not revealed yet, by `cid`.
+    private var offeredKeys: [String: (key: Curve25519.KeyAgreement.PrivateKey, createdAt: Date)] = [:]
+    private var isAwaitingApproval = false
 
     public init(socketPath: String, delegate: BrowserBridgeDelegate, pairings: BrowserPairingStore) {
         self.path = socketPath
@@ -131,6 +134,7 @@ public actor BrowserBridgeServer {
         connectionTasks.removeAll()
         sessions.removeAll()
         pendingPairings.removeAll()
+        offeredKeys.removeAll()
         unlink(path)
     }
 
@@ -154,7 +158,8 @@ public actor BrowserBridgeServer {
     /// per-message `beginRequest`/`completeRequest` relay.
     func handle(_ message: BrowserWireMessage) async -> BrowserWireMessage {
         switch message.type {
-        case .pairRequest:  return await handlePairRequest(message)
+        case .pairRequest:  return handlePairRequest(message)
+        case .pairKey:      return handlePairKey(message)
         case .pairPoll:     return handlePairPoll(message.cid)
         case .sessionStart: return await handleSessionStart(message)
         case .sessionEnd:
@@ -168,28 +173,46 @@ public actor BrowserBridgeServer {
 
     // MARK: Pairing (request → response, then poll for the user's verdict)
 
-    private func handlePairRequest(_ message: BrowserWireMessage) async -> BrowserWireMessage {
-        guard let cid = message.cid,
+    /// Step 1: commit to a fresh app key without revealing it.
+    private func handlePairRequest(_ message: BrowserWireMessage) -> BrowserWireMessage {
+        guard let cid = message.cid else {
+            return BrowserWireMessage(type: .error, message: "invalid pairing request")
+        }
+        // Versions before the commitment sent their key here.
+        guard message.publicKey == nil else {
+            return BrowserWireMessage(type: .error, cid: cid, message: "Reload the Passwards extension to update it, then try again.")
+        }
+        pruneStalePairings()
+        guard offeredKeys[cid] == nil, pendingPairings[cid] == nil else {
+            return BrowserWireMessage(type: .error, cid: cid, message: "pairing already in progress")
+        }
+        let key = Curve25519.KeyAgreement.PrivateKey()
+        offeredKeys[cid] = (key, Date())
+        let commitment = BrowserChannelCrypto.commitment(toAppPublicKey: key.publicKey.rawRepresentation)
+        return BrowserWireMessage(type: .pairCommit, cid: cid, commitment: commitment.base64EncodedString())
+    }
+
+    /// Step 2: the extension's key fixes the code, so ask the user right away. An
+    /// attacker can't try again with new keys without another prompt.
+    private func handlePairKey(_ message: BrowserWireMessage) -> BrowserWireMessage {
+        guard let cid = message.cid, let appKeyPair = offeredKeys.removeValue(forKey: cid)?.key,
               let keyB64 = message.publicKey, let extensionKey = Data(base64Encoded: keyB64), extensionKey.count == 32 else {
             return BrowserWireMessage(type: .error, cid: message.cid, message: "invalid pairing request")
         }
-        let appKeyPair = Curve25519.KeyAgreement.PrivateKey()
+        // One question at a time, so prompts can't be stacked up to wear the user down.
+        guard !isAwaitingApproval else {
+            return BrowserWireMessage(type: .error, cid: cid, message: "Another browser is waiting for approval in Passwards.")
+        }
         let appPublic = appKeyPair.publicKey.rawRepresentation
         guard let (secret, code) = try? BrowserChannelCrypto.pairing(
             myPrivateKey: appKeyPair, peerPublicKey: extensionKey,
             extensionPublicKey: extensionKey, appPublicKey: appPublic) else {
             return BrowserWireMessage(type: .error, cid: cid, message: "invalid public key")
         }
-
-        pruneStalePairings()
-        // The user approves the code of ONE key. A second request must not be able
-        // to swap in its own key under a cid that is already being decided on.
-        guard pendingPairings[cid] == nil else {
-            return BrowserWireMessage(type: .error, cid: cid, message: "pairing already in progress")
-        }
         pendingPairings[cid] = PendingPairing(
             secret: secret.withUnsafeBytes { Data($0) },
             extensionKey: extensionKey, verdict: .pending, createdAt: Date())
+        isAwaitingApproval = true
 
         // Ask the user out of band; the extension learns the verdict via
         // pairPoll (Safari can't be handed an unsolicited push).
@@ -202,6 +225,7 @@ public actor BrowserBridgeServer {
     }
 
     private func completePairing(cid: String, extensionKey: Data, approved: Bool) async {
+        isAwaitingApproval = false
         guard var pending = pendingPairings[cid], pending.extensionKey == extensionKey else { return }
         if approved {
             await pairings.savePairing(extensionKey: pending.extensionKey, secret: pending.secret)
@@ -296,6 +320,7 @@ public actor BrowserBridgeServer {
     private func pruneStalePairings() {
         let cutoff = Date().addingTimeInterval(-Self.pairingTTL)
         pendingPairings = pendingPairings.filter { $0.value.createdAt > cutoff }
+        offeredKeys = offeredKeys.filter { $0.value.createdAt > cutoff }
     }
 }
 

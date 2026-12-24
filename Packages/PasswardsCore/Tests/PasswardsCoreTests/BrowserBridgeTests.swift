@@ -63,6 +63,12 @@ struct BrowserBridgeTests {
         #expect(extSide.verificationCode.allSatisfy { $0.isNumber })
     }
 
+    /// Fixed value shared with the extension's `pairingCommitment`.
+    @Test func pairingCommitmentVector() {
+        #expect(BrowserChannelCrypto.commitment(toAppPublicKey: Data(repeating: 1, count: 32))
+            .base64EncodedString() == "H0AtgopWokI+HiuOxmhJ8UkRMfQKL8tp2UD42uIpXBE=")
+    }
+
     @Test func pairingRejectsGarbagePublicKey() {
         let ext = Curve25519.KeyAgreement.PrivateKey()
         #expect(throws: BrowserChannelCrypto.ChannelError.invalidPublicKey) {

@@ -15,7 +15,8 @@ import Foundation
 ///
 /// Lifecycle (strictly one reply per inbound message, so it works over Safari's
 /// per-message `beginRequest`/`completeRequest` as well as a streaming socket):
-///   1. Pairing (once): `pairRequest` → `pairResponse` (the app's public key);
+///   1. Pairing (once): `pairRequest` → `pairCommit` (a hash of the app's public
+///      key); `pairKey` (the extension's public key) → `pairResponse` (the app's);
 ///      the user approves a verification code shown in both the app and the
 ///      extension; the extension then polls `pairPoll` → `pairPending` until
 ///      the app answers `pairConfirmed` / `pairRejected`. (The verdict is a
@@ -26,6 +27,8 @@ import Foundation
 public struct BrowserWireMessage: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable {
         case pairRequest = "pair-request"
+        case pairCommit = "pair-commit"
+        case pairKey = "pair-key"
         case pairResponse = "pair-response"
         case pairPoll = "pair-poll"
         case pairPending = "pair-pending"
@@ -44,6 +47,8 @@ public struct BrowserWireMessage: Codable, Sendable, Equatable {
     public var cid: String?
     /// Base64 X25519 static public key (pairing identity).
     public var publicKey: String?
+    /// Base64 `BrowserChannelCrypto.commitment` to the app's pairing key.
+    public var commitment: String?
     /// Base64 X25519 ephemeral public key (session handshake).
     public var ephemeralKey: String?
     /// Monotonic per-direction counter for `enc` payloads.
@@ -53,11 +58,12 @@ public struct BrowserWireMessage: Codable, Sendable, Equatable {
     /// Human-readable detail for `error`.
     public var message: String?
 
-    public init(type: Kind, cid: String? = nil, publicKey: String? = nil, ephemeralKey: String? = nil,
-                seq: UInt64? = nil, payload: String? = nil, message: String? = nil) {
+    public init(type: Kind, cid: String? = nil, publicKey: String? = nil, commitment: String? = nil,
+                ephemeralKey: String? = nil, seq: UInt64? = nil, payload: String? = nil, message: String? = nil) {
         self.type = type
         self.cid = cid
         self.publicKey = publicKey
+        self.commitment = commitment
         self.ephemeralKey = ephemeralKey
         self.seq = seq
         self.payload = payload
@@ -75,6 +81,9 @@ public struct BrowserRequest: Codable, Sendable, Equatable {
         /// Popup "Copy": the app puts the password on the clipboard itself, so it
         /// is concealed and cleared like any other copy. No secret in the response.
         case credentialsCopy = "credentials.copy"
+        /// After a sign-in: is this login already saved (→ `matches`), and with
+        /// this password (→ `unchanged`)? No secret in the response.
+        case loginCheck = "login.check"
         /// Create (or offer to update) a Login item from a submitted form.
         case loginSave = "login.save"
         /// Open & Fill: asked by the content script on page load — returns
@@ -127,10 +136,12 @@ public struct BrowserResponse: Codable, Sendable, Equatable {
     public var savedItemID: String?
     /// Open & Fill: also submit the form after filling.
     public var submit: Bool?
+    /// `login.check`: the saved password is the one that was asked about.
+    public var unchanged: Bool?
 
     public init(id: UInt64, error: String? = nil, locked: Bool? = nil, matches: [Match]? = nil,
                 username: String? = nil, password: String? = nil, savedItemID: String? = nil,
-                submit: Bool? = nil) {
+                submit: Bool? = nil, unchanged: Bool? = nil) {
         self.id = id
         self.error = error
         self.locked = locked
@@ -139,6 +150,7 @@ public struct BrowserResponse: Codable, Sendable, Equatable {
         self.password = password
         self.savedItemID = savedItemID
         self.submit = submit
+        self.unchanged = unchanged
     }
 }
 

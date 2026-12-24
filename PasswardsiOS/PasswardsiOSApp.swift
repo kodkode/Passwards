@@ -14,7 +14,7 @@ final class IOSAppModel {
     private let autoLock = IOSAutoLockService()
     private let privacyWindow = PrivacyWindow()
     private var backgroundedAt: Date?
-    /// The last return to the app locked it, so its sheets are being taken down.
+    /// The app locked while in the background or on the way back, so its sheets are being taken down.
     private var justLocked = false
 
     init() {
@@ -45,8 +45,10 @@ final class IOSAppModel {
             if model.core.phase != .locked { model.privacyWindow.show() }
         }
         observe(UIApplication.didEnterBackgroundNotification) { model in
+            model.backgroundedAt = Date()
             model.justLocked = false
             model.privacyWindow.show()
+            model.lockInBackgroundIfImmediate()
         }
         // Lock on the way in, while still covered. Uncovering waits for the lock to
         // reach the screen, or the unlocked vault would flash.
@@ -90,8 +92,6 @@ final class IOSAppModel {
 
     func scenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
-        case .background:
-            backgroundedAt = Date()
         case .active:
             lockIfDue()
             core.promptBiometricIfAppropriate()
@@ -100,11 +100,37 @@ final class IOSAppModel {
         }
     }
 
+    private var lockDelayMinutes: Int {
+        UserDefaults.standard.object(forKey: SettingsKeys.lockWhenBackgroundMinutes) as? Int ?? 0
+    }
+
+    /// "Immediately" drops the keys as the app leaves the screen, so they aren't
+    /// in memory while it is suspended. A copied password stays until the user
+    /// returns (or it expires), since they may be on their way to paste it.
+    private func lockInBackgroundIfImmediate() {
+        guard lockDelayMinutes == 0, core.phase == .unlocked else { return }
+        // Keeps the app running until the open draft is saved and the keys are gone.
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Lock")
+        // An editor taken down with its keyboard open would leave the lock screen without one.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        core.lock(keepingClipboard: true)
+        justLocked = true
+        dismissSheets()
+        Task {
+            await core.waitForKeyRemoval()
+            UIApplication.shared.endBackgroundTask(task)
+        }
+    }
+
     private func lockIfDue() {
         guard let since = backgroundedAt else { return }
         backgroundedAt = nil
+        if justLocked { // in the background
+            IOSPasteboardService().clearSecret()
+            dismissSheets()
+        }
         let wasUnlocked = core.phase == .unlocked
-        let minutes = UserDefaults.standard.object(forKey: SettingsKeys.lockWhenBackgroundMinutes) as? Int ?? 0
+        let minutes = lockDelayMinutes
         if minutes == 0 || Date().timeIntervalSince(since) >= Double(minutes) * 60 {
             autoLock.lockNow()
         }

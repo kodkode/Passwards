@@ -440,8 +440,8 @@ struct FieldDisplayRow: View {
         switch field.kind {
         case .concealed, .sshKey:
             if revealed {
+                // Not selectable: a drag or a Service would skip the clipboard protection.
                 Text(Theme.coloredPassword(field.value))
-                    .textSelection(.enabled)
                     .lineLimit(field.kind == .sshKey ? 10 : 1)
             } else {
                 Text(String(repeating: "•", count: min(max(field.value.count, 6), 12)))

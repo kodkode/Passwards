@@ -381,10 +381,7 @@ struct IOSEmergencyKitSheet: View {
                                         Label("Copy Key", systemImage: "doc.on.doc")
                                     }
                                     if let email = core.account?.email {
-                                        let pdfData = IOSEmergencyKitPDF.render(email: email, secretKey: key)
-                                        ShareLink(item: pdfData, preview: SharePreview("Passwards Emergency Kit.pdf", icon: Image(systemName: "doc.richtext"))) {
-                                            Label("Share PDF Kit", systemImage: "square.and.arrow.up")
-                                        }
+                                        IOSEmergencyKitShareLink(email: email, secretKey: key)
                                     }
                                 }
                                 .font(Theme.text(14, .semibold)).tint(Theme.accent)
@@ -825,6 +822,32 @@ struct IOSRestoreBackupSheet: View {
 }
 
 // MARK: - Emergency Kit PDF Exporter
+
+/// Shares the Emergency Kit as a PDF file. The key is never offered as plain text,
+/// which the share sheet could put in a message or an unprotected clipboard.
+struct IOSEmergencyKitShareLink: View {
+    let email: String
+    let secretKey: SecretKey
+
+    var body: some View {
+        ShareLink(item: Kit(email: email, secretKey: secretKey),
+                  preview: SharePreview("Passwards Emergency Kit", icon: Image(systemName: "doc.richtext"))) {
+            Label("Share PDF Kit", systemImage: "square.and.arrow.up")
+        }
+    }
+
+    private struct Kit: Transferable {
+        let email: String
+        let secretKey: SecretKey
+
+        static var transferRepresentation: some TransferRepresentation {
+            DataRepresentation(exportedContentType: .pdf) { kit in
+                await IOSEmergencyKitPDF.render(email: kit.email, secretKey: kit.secretKey)
+            }
+            .suggestedFileName("Passwards Emergency Kit.pdf")
+        }
+    }
+}
 
 enum IOSEmergencyKitPDF {
     static func render(email: String, secretKey: SecretKey, recoveryCode: String? = nil) -> Data {

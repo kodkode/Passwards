@@ -328,7 +328,6 @@ struct OnboardingFlow: View {
             if let result {
                 Text(result.secretKey.formatted)
                     .font(.system(.title3, design: .monospaced).weight(.semibold))
-                    .textSelection(.enabled)
                     .padding(12)
                     .frame(maxWidth: .infinity)
                     .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))

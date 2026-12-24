@@ -14,7 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        AccountController.purgePreviews() // left behind if the last run crashed
+        // Left behind if the last run crashed.
+        AccountController.purgePreviews()
+        ClipboardManager.clearOnLock()
+        ClipboardManager.protectManualCopies()
         // Block screen capture of every window, like 1Password. A launch-time
         // sweep alone misses windows created later (Settings, the Emergency Kit
         // / Secret Key sheet, Large Type, the change-password sheet), which is

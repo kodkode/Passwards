@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import CryptoKit
 import PasswardsCore
 @testable import PasswardsOrchestration
 
@@ -43,7 +44,7 @@ struct LockSecretsTests {
     @Test("Unlocking again doesn't bring an old reveal back")
     func revealAcrossRelock() async {
         let core = unlocked()
-        let result = await core.whileUnlocked { core.lock(); core.finishOnboarding(); return "secret" }
+        let result = await core.whileUnlocked { core.lock(); core.enterUnlocked(); return "secret" }
         #expect(result == nil)
     }
 
@@ -59,6 +60,51 @@ struct LockSecretsTests {
 
         core.lock() // already locked
         #expect(core.lockCount == 1)
+    }
+
+    @Test("Locking as the app leaves the screen keeps a copied password")
+    func lockCanKeepClipboard() {
+        let core = unlocked()
+        core.lock(keepingClipboard: true)
+        #expect(core.phase == .locked)
+        #expect(pasteboard.clears == 0)
+    }
+
+    @Test("Finishing onboarding after an auto-lock doesn't open the vault")
+    func onboardingCannotUndoLock() {
+        let core = unlocked()
+        core.lock()
+        core.finishOnboarding()
+        #expect(core.phase == .locked)
+    }
+
+    @Test func lockDropsKeys() async {
+        let core = unlocked()
+        await core.keyStore.setMasterKey(SymmetricKey(size: .bits256))
+        core.lock()
+        await core.waitForKeyRemoval()
+        #expect(await !core.keyStore.isUnlocked)
+    }
+
+    @Test("A finished restore opens the vault with its key")
+    func restoreUnlocks() async {
+        let core = unlocked()
+        #expect(await core.openRestoredVault(masterKey: SymmetricKey(size: .bits256), session: core.lockCount))
+        #expect(core.phase == .unlocked)
+        #expect(await core.keyStore.isUnlocked)
+    }
+
+    @Test("A lock during a restore leaves the vault locked, with no key", arguments: [false, true])
+    func lockDuringRestore(unlockedAgain: Bool) async {
+        let core = unlocked()
+        let session = core.lockCount
+        core.onVaultShouldRefresh = {
+            core.lock()
+            if unlockedAgain { core.enterUnlocked() }
+        }
+        #expect(await !core.openRestoredVault(masterKey: SymmetricKey(size: .bits256), session: session))
+        #expect(core.phase == .locked)
+        #expect(await !core.keyStore.isUnlocked)
     }
 
     @Test func purgingMissingPreviewsIsHarmless() {

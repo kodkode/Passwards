@@ -35,9 +35,18 @@ struct IOSLockView: View {
                 Spacer()
             }
         }
+        // The app can lock in the background. Focusing there leaves the field without
+        // a keyboard, so wait for the return.
         .task {
-            if !faceIDMode { passwordFocused = true }
+            if UIApplication.shared.applicationState == .active { focusPassword() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            focusPassword()
+        }
+    }
+
+    private func focusPassword() {
+        if !faceIDMode { passwordFocused = true }
     }
 
     // MARK: Face ID

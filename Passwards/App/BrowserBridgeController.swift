@@ -109,6 +109,8 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
             return await fill(request, store: store)
         case .credentialsCopy:
             return await copy(request, store: store)
+        case .loginCheck:
+            return await check(request, store: store)
         case .loginSave:
             return await save(request, store: store)
         case .fillPending:
@@ -133,6 +135,26 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
             submit: true
         )
     }
+
+    // MARK: Touch ID
+
+    private var isAsking = false
+
+    /// Every password the browser asks for needs the user's OK: another program
+    /// running as this user can read the extension's pairing key and pose as it.
+    /// No remembered approvals and no off switch, since that program could use
+    /// both. One question at a time, so a request can't hide behind another.
+    private func withApproval<T>(to reason: String, _ read: () async -> T?) async -> T? {
+        guard !isAsking else { return nil }
+        isAsking = true
+        defer { isAsking = false }
+        return await appState.core.whileUnlocked {
+            guard await LocalAuthorization.request(reason: reason) else { return nil }
+            return await read()
+        } ?? nil
+    }
+
+    private static let denied = "not approved in Passwards"
 
     // MARK: Handlers
 
@@ -165,8 +187,12 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
         // Always page-bound: the page URL must actually match the item, so a
         // hostile page can't ask for another site's credentials by ID.
         let allowed = loginSummaries(matching: request.url, in: store).contains { $0.id == request.itemID }
-        guard allowed, let itemID = request.itemID, let item = await store.item(id: itemID) else {
+        guard allowed, let itemID = request.itemID, let title = store.summaries.first(where: { $0.id == itemID })?.overview.title,
+              let site = request.url.flatMap({ URL(string: $0)?.host() }) else {
             return BrowserResponse(id: request.id, error: "no such credential")
+        }
+        guard let item = await withApproval(to: "fill “\(title)” on \(site) in your browser", { await store.item(id: itemID) }) else {
+            return BrowserResponse(id: request.id, error: Self.denied)
         }
         return BrowserResponse(
             id: request.id,
@@ -179,13 +205,42 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
     /// clipboard from here and never to the browser.
     private func copy(_ request: BrowserRequest, store: VaultStore) async -> BrowserResponse {
         guard let itemID = request.itemID,
-              allLoginSummaries(in: store).contains(where: { $0.id == itemID }),
-              let password = await store.item(id: itemID)?.details.firstField(withPurpose: .password)?.value,
-              appState.phase == .unlocked else {
+              let title = allLoginSummaries(in: store).first(where: { $0.id == itemID })?.overview.title else {
             return BrowserResponse(id: request.id, error: "no such credential")
+        }
+        guard let password = await withApproval(to: "copy the password for “\(title)” for your browser", {
+            await store.item(id: itemID)?.details.firstField(withPurpose: .password)?.value
+        }) else {
+            return BrowserResponse(id: request.id, error: Self.denied)
         }
         ClipboardManager.copy(password, concealed: true)
         return BrowserResponse(id: request.id)
+    }
+
+    private var recentChecks: [Date] = []
+
+    /// Tells the "save this login?" banner whether there is anything to save,
+    /// without handing out the saved password. Limited, or it could be used to
+    /// guess that password.
+    private func check(_ request: BrowserRequest, store: VaultStore) async -> BrowserResponse {
+        guard let url = request.url, let username = request.username, let password = request.password else {
+            return BrowserResponse(id: request.id, error: "missing fields")
+        }
+        recentChecks.removeAll { Date().timeIntervalSince($0) > 60 }
+        guard recentChecks.count < 10 else {
+            return BrowserResponse(id: request.id, error: "too many requests")
+        }
+        recentChecks.append(Date())
+        guard let existing = loginSummaries(matching: url, in: store).first(where: { $0.overview.subtitle == username }) else {
+            return BrowserResponse(id: request.id, matches: [])
+        }
+        guard let item = await store.item(id: existing.id) else {
+            return BrowserResponse(id: request.id, error: "couldn't read item")
+        }
+        let match = BrowserResponse.Match(itemID: existing.id, title: existing.overview.title, username: username)
+        return BrowserResponse(
+            id: request.id, matches: [match],
+            unchanged: item.details.firstField(withPurpose: .password)?.value == password)
     }
 
     private func save(_ request: BrowserRequest, store: VaultStore) async -> BrowserResponse {
