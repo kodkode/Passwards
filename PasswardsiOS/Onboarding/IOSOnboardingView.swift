@@ -179,11 +179,11 @@ struct IOSOnboardingView: View {
         OnboardingCard(title: "Your Secret Key",
                        subtitle: "This key encrypts your data together with your password. It's kept in this iPhone's Keychain — save it somewhere safe in case you set up a new device.") {
             if let result {
-                Text(result.secretKey.formatted).font(Theme.mono(15, .semibold)).textSelection(.enabled)
+                Text(result.secretKey.formatted).font(Theme.mono(15, .semibold))
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                     .background(Theme.surfaceHigh, in: RoundedRectangle(cornerRadius: Theme.rInput))
                 HStack(spacing: 12) {
-                    Button { UIPasteboard.general.string = result.secretKey.formatted } label: {
+                    Button { IOSPasteboardService().copy(result.secretKey.formatted, concealed: true) } label: {
                         Label("Copy", systemImage: "doc.on.doc")
                     }
                     ShareLink(item: result.secretKey.formatted) { Label("Share", systemImage: "square.and.arrow.up") }

@@ -90,6 +90,14 @@ struct RestoreBackupSheet: View {
         }
         .padding(22)
         .frame(width: 460)
+        .onLock(appState) {
+            password = ""
+            secretKey = ""
+            recoveryCode = ""
+            newPassword = ""
+            confirmPassword = ""
+            dismiss()
+        }
     }
 
     private func restore() {

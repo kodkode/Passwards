@@ -199,7 +199,7 @@ private struct IOSFieldRow: View {
         switch field.kind {
         case .concealed, .sshKey:
             if revealed {
-                Text(coloredSecret(field.value)).font(Theme.mono(15)).textSelection(.enabled)
+                Text(coloredSecret(field.value)).font(Theme.mono(15)) // no text selection: the system Copy would skip the concealed clipboard
                     .lineLimit(field.kind == .sshKey ? 8 : 1)
             } else {
                 Text(String(repeating: "•", count: min(max(field.value.count, 6), 16))).font(Theme.mono(15))
@@ -218,9 +218,9 @@ private struct IOSFieldRow: View {
 
     private func copy() {
         if field.kind == .otp, let gen = TOTPGenerator(userInput: field.value) {
-            setClipboard(gen.code(), concealed: true)
+            IOSPasteboardService().copy(gen.code(), concealed: true)
         } else {
-            setClipboard(field.value, concealed: field.kind.isSecret)
+            IOSPasteboardService().copy(field.value, concealed: field.isSecretWhenCopied)
         }
         withAnimation { copied = true }
         Task { try? await Task.sleep(for: .seconds(1.2)); withAnimation { copied = false } }
@@ -267,15 +267,4 @@ private func coloredSecret(_ secret: String) -> AttributedString {
 
 private func normalizedURL(_ s: String) -> URL? {
     URL(string: s.hasPrefix("http") ? s : "https://\(s)")
-}
-
-private func setClipboard(_ value: String, concealed: Bool) {
-    if concealed {
-        UIPasteboard.general.setItems(
-            [["public.utf8-plain-text": value]],
-            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(90)]
-        )
-    } else {
-        UIPasteboard.general.string = value
-    }
 }

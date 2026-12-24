@@ -41,6 +41,7 @@
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.cmd !== "fill-form") return;
+    if (message.origin !== location.origin) return sendResponse({ filled: false, reason: "page changed" });
     const fields = findLoginFields();
     if (!fields) return sendResponse({ filled: false, reason: "no password field found" });
     if (fields.username && message.username) setValue(fields.username, message.username);

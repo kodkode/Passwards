@@ -10,9 +10,11 @@ private final class FakeAppSide: BrowserBridgeDelegate, BrowserPairingStore, @un
     var pairings: [Data: Data] = [:]
     var approvedCodes: [String] = []
     var approve = true
+    var approvalDelay: Duration = .zero
 
     func approveBrowserPairing(verificationCode: String) async -> Bool {
         lock.withLock { approvedCodes.append(verificationCode) }
+        try? await Task.sleep(for: approvalDelay)
         return lock.withLock { approve }
     }
 
@@ -26,6 +28,8 @@ private final class FakeAppSide: BrowserBridgeDelegate, BrowserPairingStore, @un
             ])
         case .credentialsFill:
             return BrowserResponse(id: request.id, username: "michael", password: "hunter2")
+        case .credentialsCopy:
+            return BrowserResponse(id: request.id)
         case .loginSave:
             return BrowserResponse(id: request.id, savedItemID: "item-2")
         case .fillPending:
@@ -261,6 +265,27 @@ struct BrowserBridgeServerTests {
         let client = FakeExtensionClient(socketPath: path)
         _ = try await pair(client: client, expectConfirmed: false)
         #expect(app.lock.withLock { app.pairings.isEmpty })
+    }
+
+    @Test("A second pairing request can't swap its key into one awaiting approval")
+    func pairingKeyCannotBeSwapped() async throws {
+        let app = FakeAppSide()
+        app.approvalDelay = .milliseconds(200)
+        let server = BrowserBridgeServer(socketPath: tempSocketPath(), delegate: app, pairings: app)
+        func request() -> (key: Data, message: BrowserWireMessage) {
+            let key = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+            return (key, BrowserWireMessage(type: .pairRequest, cid: "shared", publicKey: key.base64EncodedString()))
+        }
+        let real = request(), attacker = request()
+
+        #expect(await server.handle(real.message).type == .pairResponse)
+        #expect(await server.handle(attacker.message).type == .error)
+
+        for _ in 0..<100 where app.lock.withLock({ app.pairings.isEmpty }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(app.lock.withLock { Array(app.pairings.keys) } == [real.key])
+        #expect(app.lock.withLock { app.approvedCodes.count } == 1)
     }
 }
 

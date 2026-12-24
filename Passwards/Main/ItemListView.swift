@@ -1,5 +1,6 @@
 import SwiftUI
 import PasswardsCore
+import PasswardsOrchestration
 
 struct ItemListView: View {
     @Bindable var store: VaultStore
@@ -207,7 +208,7 @@ struct ItemListRow: View {
             guard let item = await store.item(id: summary.id),
                   let field = item.details.firstField(withPurpose: purpose),
                   !field.value.isEmpty else { return }
-            ClipboardManager.copy(field.value, concealed: field.kind.isSecret)
+            ClipboardManager.copy(field.value, concealed: field.isSecretWhenCopied)
         }
     }
 

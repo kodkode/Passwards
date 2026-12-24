@@ -1,4 +1,5 @@
 import Foundation
+import PasswardsCore
 
 /// Platform-service seams that let the shared orchestration drive OS-specific
 /// behavior without importing AppKit/UIKit. Each app provides concrete
@@ -19,6 +20,16 @@ public protocol PasteboardService {
     func copy(_ value: String, concealed: Bool)
     /// Clears any secret this service placed on the pasteboard (called on lock).
     func clearSecret()
+}
+
+extension ItemField {
+    /// Whether a copy of this field must be concealed and auto-cleared. Broader
+    /// than `kind.isSecret`: a password can sit in a plain field (e.g. imported),
+    /// and a kind from a newer version may be a secret.
+    public var isSecretWhenCopied: Bool {
+        if case .unknown = kind { return true }
+        return kind.isSecret || purpose == .password
+    }
 }
 
 /// Drives the inactivity / system-event auto-lock. The app implements the

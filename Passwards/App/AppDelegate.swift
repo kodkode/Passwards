@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AccountController.purgePreviews() // left behind if the last run crashed
         // Block screen capture of every window, like 1Password. A launch-time
         // sweep alone misses windows created later (Settings, the Emergency Kit
         // / Secret Key sheet, Large Type, the change-password sheet), which is
@@ -32,6 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if SyncController.hasCloudKitEntitlement {
             NSApplication.shared.registerForRemoteNotifications()
         }
+    }
+
+    /// Quitting while unlocked doesn't lock, and it cancels the clipboard timer.
+    func applicationWillTerminate(_ notification: Notification) {
+        AccountController.purgePreviews()
+        ClipboardManager.clearOnLock()
     }
 
     /// Excludes every current app window from screen capture / screen sharing

@@ -42,7 +42,10 @@ final class AppState {
         )
         // The decrypted overview cache + edit draft live in VaultStore, so the
         // controller calls back here to shed/refresh them on lock/restore.
-        core.onVaultShouldClearSecrets = { [weak self] in self?.vaultStore?.clearSecrets() }
+        core.onVaultShouldClearSecrets = { [weak self] in
+            self?.vaultStore?.clearSecrets()
+            EmergencyKitPDF.cancelPendingSave()
+        }
         core.onVaultShouldRefresh = { [weak self] in await self?.vaultStore?.refresh() }
     }
 
@@ -149,6 +152,14 @@ final class AppState {
     }
     func unlockWithTouchID() async -> Bool { await core.unlockWithTouchID() }
     func lock() { core.lock() }
+}
+
+extension View {
+    /// Runs `clear` whenever the vault locks. For views outside the main window,
+    /// which stay on screen after a lock.
+    func onLock(_ appState: AppState, perform clear: @escaping () -> Void) -> some View {
+        onChange(of: appState.core.lockCount) { clear() }
+    }
 }
 
 /// macOS pasteboard adapter for the shared `PasteboardService` seam.

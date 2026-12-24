@@ -215,7 +215,7 @@ struct AutoFillView: View {
                 guard summary.overview.category == .login else { return false }
                 return domains.contains(where: { domain in
                     summary.overview.urls.contains(where: { url in
-                        url.lowercased().contains(domain.lowercased())
+                        SiteMatcher.matches(saved: url, page: domain)
                     })
                 })
             }

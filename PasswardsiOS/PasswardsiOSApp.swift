@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import PasswardsCore
 import PasswardsOrchestration
 
@@ -11,7 +12,10 @@ final class IOSAppModel {
     let vault: IOSVaultModel
     let watchtower: IOSWatchtowerModel
     private let autoLock = IOSAutoLockService()
+    private let privacyWindow = PrivacyWindow()
     private var backgroundedAt: Date?
+    /// The last return to the app locked it, so its sheets are being taken down.
+    private var justLocked = false
 
     init() {
         let core = AccountController(
@@ -30,6 +34,54 @@ final class IOSAppModel {
             vault?.clearSecrets(); watchtower?.clear()
         }
         core.onVaultShouldRefresh = { [weak vault] in await vault?.refresh() }
+        observeAppState()
+    }
+
+    // MARK: App switcher
+
+    private func observeAppState() {
+        observe(UIApplication.willResignActiveNotification) { model in
+            // Not over the lock screen: Face ID's own prompt also resigns active.
+            if model.core.phase != .locked { model.privacyWindow.show() }
+        }
+        observe(UIApplication.didEnterBackgroundNotification) { model in
+            model.justLocked = false
+            model.privacyWindow.show()
+        }
+        // Lock on the way in, while still covered. Uncovering waits for the lock to
+        // reach the screen, or the unlocked vault would flash.
+        observe(UIApplication.willEnterForegroundNotification) { $0.lockIfDue() }
+        observe(UIApplication.didBecomeActiveNotification) { model in
+            model.lockIfDue()
+            model.privacyWindow.hide { !model.justLocked || !model.hasOpenSheets }
+        }
+    }
+
+    private func observe(_ name: Notification.Name, _ action: @escaping @MainActor (IOSAppModel) -> Void) {
+        // UIKit posts these on the main thread, and the cover has to be up before
+        // the call returns, so run in place instead of hopping queues.
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self { action(self) }
+            }
+        }
+    }
+
+    /// Takes down every open sheet at once after a lock. SwiftUI would animate them
+    /// away, leaving a revealed secret on screen meanwhile.
+    func dismissSheets() {
+        for root in rootControllers where root.presentedViewController != nil {
+            root.dismiss(animated: false)
+        }
+    }
+
+    private var hasOpenSheets: Bool { rootControllers.contains { $0.presentedViewController != nil } }
+
+    private var rootControllers: [UIViewController] {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .compactMap(\.rootViewController)
     }
 
     func boot() async {
@@ -41,16 +93,67 @@ final class IOSAppModel {
         case .background:
             backgroundedAt = Date()
         case .active:
-            if let since = backgroundedAt {
-                let minutes = UserDefaults.standard.object(forKey: SettingsKeys.lockWhenBackgroundMinutes) as? Int ?? 0
-                if minutes == 0 || Date().timeIntervalSince(since) >= Double(minutes) * 60 {
-                    autoLock.lockNow()
-                }
-                backgroundedAt = nil
-            }
+            lockIfDue()
             core.promptBiometricIfAppropriate()
         default:
             break
+        }
+    }
+
+    private func lockIfDue() {
+        guard let since = backgroundedAt else { return }
+        backgroundedAt = nil
+        let wasUnlocked = core.phase == .unlocked
+        let minutes = UserDefaults.standard.object(forKey: SettingsKeys.lockWhenBackgroundMinutes) as? Int ?? 0
+        if minutes == 0 || Date().timeIntervalSince(since) >= Double(minutes) * 60 {
+            autoLock.lockNow()
+        }
+        // Only on a fresh lock: a sheet opened from the lock screen stays.
+        if wasUnlocked, core.phase == .locked {
+            justLocked = true
+            dismissSheets()
+        }
+    }
+}
+
+/// Covers the app in the app switcher. A separate window, because sheets are
+/// presented above anything the root view could overlay.
+@MainActor
+final class PrivacyWindow {
+    private var window: UIWindow?
+    private var hiding: Task<Void, Never>?
+
+    func show() {
+        hiding?.cancel()
+        guard window == nil,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        let window = UIWindow(windowScene: scene)
+        window.windowLevel = UIWindow.Level(rawValue: .greatestFiniteMagnitude) // above alerts and the keyboard
+        let stored = UserDefaults.standard.string(forKey: IOSAppearance.storageKey) ?? ""
+        switch IOSAppearance(rawValue: stored)?.colorScheme {
+        case .light: window.overrideUserInterfaceStyle = .light
+        case .dark: window.overrideUserInterfaceStyle = .dark
+        default: break
+        }
+        window.rootViewController = UIHostingController(rootView: PrivacyCover())
+        window.isHidden = false // not made key, so the keyboard focus stays put
+        window.layoutIfNeeded()
+        self.window = window
+    }
+
+    /// Uncovers the app once `isReady`, or after a second in any case.
+    func hide(when isReady: @escaping @MainActor () -> Bool) {
+        hiding?.cancel()
+        hiding = Task {
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return }
+                if isReady() { break }
+            }
+            try? await Task.sleep(for: .milliseconds(50)) // let that state be drawn
+            guard !Task.isCancelled else { return }
+            window?.isHidden = true
+            window = nil
         }
     }
 }
@@ -80,15 +183,6 @@ struct PasswardsiOSApp: App {
             }
             .preferredColorScheme(appearance.colorScheme)   // Light / Dark / System (Settings)
             .tint(Theme.accent)
-            // Privacy screen: when the app leaves the foreground (app switcher /
-            // multitasking), cover the unlocked vault so its snapshot never leaks —
-            // like 1Password. Shown the moment the scene goes inactive.
-            .overlay {
-                if scenePhase != .active && model.core.phase == .unlocked {
-                    PrivacyCover().transition(.opacity)
-                }
-            }
-            .animation(.easeOut(duration: 0.12), value: scenePhase)
         }
     }
 
@@ -97,6 +191,9 @@ struct PasswardsiOSApp: App {
             .task { await model.boot() }
             .onChange(of: scenePhase) { _, phase in
                 model.scenePhaseChanged(phase)
+            }
+            .onChange(of: model.core.phase) { _, phase in
+                if phase == .locked { model.dismissSheets() }
             }
     }
 

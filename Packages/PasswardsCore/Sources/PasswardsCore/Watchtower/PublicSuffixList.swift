@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// A real Public Suffix List (https://publicsuffix.org) matcher used to compute
 /// the registrable domain (eTLD+1) of a host.
@@ -68,15 +69,26 @@ public struct PublicSuffixList: Sendable {
         while normalized.hasSuffix(".") { normalized.removeLast() }
         while normalized.hasPrefix(".") { normalized.removeFirst() }
         guard !normalized.isEmpty else { return nil }
+        if normalized.hasPrefix("["), normalized.hasSuffix("]") {
+            normalized = String(normalized.dropFirst().dropLast())
+        }
+        // An IP address has no suffix: the whole address is the site. Splitting it
+        // like a domain would make 192.168.1.1 and 203.0.1.1 the same site.
+        if Self.isIPAddress(normalized) { return normalized }
 
         let labels = normalized.split(separator: ".").map(String.init)
-        guard !labels.isEmpty else { return nil }
+        // No real domain ends in a number, so this is a malformed IP address.
+        guard let last = labels.last, !last.allSatisfy(\.isNumber) else { return nil }
 
         let suffixLabelCount = publicSuffixLabelCount(labels)
         // The host must have at least one label MORE than its public suffix to
         // have a registrable domain; otherwise it *is* a public suffix.
         guard labels.count > suffixLabelCount else { return nil }
         return labels.suffix(suffixLabelCount + 1).joined(separator: ".")
+    }
+
+    static func isIPAddress(_ host: String) -> Bool {
+        IPv4Address(host) != nil && host.split(separator: ".").count == 4 || IPv6Address(host) != nil
     }
 
     /// Number of labels in the public suffix of `labels`, per the PSL algorithm:

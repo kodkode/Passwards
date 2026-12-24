@@ -182,6 +182,11 @@ public actor BrowserBridgeServer {
         }
 
         pruneStalePairings()
+        // The user approves the code of ONE key. A second request must not be able
+        // to swap in its own key under a cid that is already being decided on.
+        guard pendingPairings[cid] == nil else {
+            return BrowserWireMessage(type: .error, cid: cid, message: "pairing already in progress")
+        }
         pendingPairings[cid] = PendingPairing(
             secret: secret.withUnsafeBytes { Data($0) },
             extensionKey: extensionKey, verdict: .pending, createdAt: Date())
@@ -191,13 +196,13 @@ public actor BrowserBridgeServer {
         let delegate = self.delegate
         Task { [weak self] in
             let approved = await delegate.approveBrowserPairing(verificationCode: code)
-            await self?.completePairing(cid: cid, approved: approved)
+            await self?.completePairing(cid: cid, extensionKey: extensionKey, approved: approved)
         }
         return BrowserWireMessage(type: .pairResponse, cid: cid, publicKey: appPublic.base64EncodedString())
     }
 
-    private func completePairing(cid: String, approved: Bool) async {
-        guard var pending = pendingPairings[cid] else { return }
+    private func completePairing(cid: String, extensionKey: Data, approved: Bool) async {
+        guard var pending = pendingPairings[cid], pending.extensionKey == extensionKey else { return }
         if approved {
             await pairings.savePairing(extensionKey: pending.extensionKey, secret: pending.secret)
             pending.verdict = .confirmed

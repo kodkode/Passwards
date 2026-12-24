@@ -3,7 +3,7 @@ import PasswardsOrchestration
 
 /// Copies values to the pasteboard, marking secrets as concealed (so clipboard
 /// managers skip them) and auto-clearing after a timeout if nothing else was
-/// copied in the meantime.
+/// copied in the meantime. Secrets also stay on this Mac (no Universal Clipboard).
 enum ClipboardManager {
     static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 
@@ -18,7 +18,7 @@ enum ClipboardManager {
 
     static func copy(_ value: String, concealed: Bool = false) {
         let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
+        pasteboard.prepareForNewContents(with: concealed ? .currentHostOnly : [])
         if concealed {
             pasteboard.setString(value, forType: concealedType)
         }
@@ -35,7 +35,7 @@ enum ClipboardManager {
         }
     }
 
-    /// Clears the pasteboard on lock if it still holds the secret we last
+    /// Clears the pasteboard on lock or quit if it still holds the secret we last
     /// copied. Locking is the user's "make this machine safe now" action, so a
     /// copied password or Secret Key must not outlive it — independent of the
     /// auto-clear timeout (which may be set to "Never"). Unrelated clipboard

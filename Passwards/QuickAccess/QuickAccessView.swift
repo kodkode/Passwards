@@ -74,6 +74,11 @@ struct QuickAccessView: View {
             selectedIndex = 0
             searchFocused = true
         }
+        // The panel is reused, so what was typed would come back after a lock.
+        .onLock(appState) {
+            query = ""
+            selectedIndex = 0
+        }
         .onKeyPress(.downArrow) {
             selectedIndex = min(selectedIndex + 1, results.count - 1)
             return .handled
@@ -230,7 +235,7 @@ struct QuickAccessView: View {
                 flash("No \(purpose == .username ? "username" : "password") on this item")
                 return
             }
-            ClipboardManager.copy(field.value, concealed: purpose == .password)
+            ClipboardManager.copy(field.value, concealed: field.isSecretWhenCopied)
             flash(label)
             try? await Task.sleep(for: .milliseconds(650))
             dismiss()

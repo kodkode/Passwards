@@ -245,10 +245,11 @@ async function rpc(method, params = {}, retried = false) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     try {
-      // A page's content script can only act on its own tab's URL — it must
-      // not be able to request credentials (or save logins) for other sites.
+      // A page's content script can only act on its own URL — it must not be
+      // able to request credentials (or save logins) for other sites. Prefer
+      // sender.url: the tab's URL may already belong to the next page.
       if (sender.tab && ["query", "fill-credentials", "save-login", "pending-fill"].includes(message.cmd)) {
-        message.url = sender.tab.url;
+        message.url = sender.url ?? sender.tab.url;
       }
       switch (message.cmd) {
         case "state": {
@@ -271,7 +272,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const result = await rpc("credentials.fill", { url: message.url, itemID: message.itemID });
           return sendResponse(result);
         }
+        case "copy-password": {
+          // Popup only. The app writes the clipboard; no password comes back.
+          if (sender.tab) return sendResponse({ error: "not allowed" });
+          return sendResponse(await rpc("credentials.copy", { itemID: message.itemID }));
+        }
         case "pending-fill": {
+          // The page we opened is in front; a background tab didn't ask.
+          if (!sender.tab?.active) return sendResponse({});
           // Don't trigger pairing UI from a page load; only ask when paired.
           if (!(await getStoredPairing())) return sendResponse({});
           const result = await rpc("fill.pending", { url: message.url });

@@ -26,12 +26,15 @@ final class IOSWatchtowerModel {
         defer { isRunning = false }
         do {
             let decrypted = try await items.allItems()
-            totalPasswordItems = decrypted.filter {
+            let total = decrypted.filter {
                 $0.trashedAt == nil && !$0.overview.isArchived
                     && !($0.details.firstField(withPurpose: .password)?.value.isEmpty ?? true)
             }.count
             let auditor = WatchtowerAuditor(hibp: hibpEnabled ? HIBPClient() : nil)
-            report = await auditor.audit(items: decrypted)
+            let fresh = await auditor.audit(items: decrypted)
+            guard core.phase == .unlocked else { return } // locked meanwhile
+            totalPasswordItems = total
+            report = fresh
         } catch {
             Logger(subsystem: "com.michael.passwards", category: "ios-watchtower")
                 .error("audit failed: \(String(describing: error), privacy: .public)")
@@ -42,7 +45,7 @@ final class IOSWatchtowerModel {
         if Date().timeIntervalSince(report.generatedAt) > 300 { await run() }
     }
 
-    func clear() { report = WatchtowerReport() }
+    func clear() { report = WatchtowerReport(); totalPasswordItems = 0 }
 
     // MARK: Counts
 

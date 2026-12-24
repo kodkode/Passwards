@@ -89,12 +89,7 @@ struct IOSSettingsSheet: View {
     @State private var restoreHeader: BackupFile?
     @State private var backupError: String?
 
-    // Emergency Kit
     @State private var showingKitSheet = false
-    @State private var kitPassword = ""
-    @State private var isVerifyingKit = false
-    @State private var kitError: String?
-    @State private var verifiedKey: SecretKey?
 
     private let autoLockOptions = [0, 1, 5, 15]
 
@@ -172,7 +167,7 @@ struct IOSSettingsSheet: View {
                 IOSRestoreBackupSheet(core: core, fileData: identified.data, header: identified.header)
             }
             .sheet(isPresented: $showingKitSheet) {
-                emergencyKitSheet
+                IOSEmergencyKitSheet(core: core)
             }
         }
         .presentationCornerRadius(Theme.rSheet)
@@ -324,7 +319,50 @@ struct IOSSettingsSheet: View {
         }
     }
 
-    private var emergencyKitSheet: some View {
+    private func settingLabel(_ text: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 12) {
+            GlossyIcon(symbol: icon, color: tint, size: 30)
+            Text(text).font(Theme.text(16)).foregroundStyle(Theme.primaryLabel)
+        }
+    }
+
+    private var autoLockLabel: String { autoLockMinutes == 0 ? "Immediately" : "\(autoLockMinutes) min" }
+
+    private func cycleAutoLock() {
+        let idx = autoLockOptions.firstIndex(of: autoLockMinutes) ?? 0
+        autoLockMinutes = autoLockOptions[(idx + 1) % autoLockOptions.count]
+    }
+
+    private func setFaceID(_ on: Bool) {
+        faceIDError = nil
+        Task {
+            if on {
+                guard let masterKey = await core.keyStore.masterKey else {
+                    faceIDOn = false; faceIDError = "Unlock first, then enable Face ID."; return
+                }
+                do { try BiometricUnlock.enroll(masterKey: masterKey) }
+                catch { faceIDOn = false; faceIDError = "Couldn't enable Face ID: \(error.localizedDescription)" }
+            } else {
+                BiometricUnlock.disable()
+            }
+        }
+    }
+}
+
+// MARK: - Emergency Kit sheet
+
+/// Reveals the Secret Key after a password or Face ID check. The revealed key is
+/// this view's own state, so closing the sheet in any way forgets it.
+struct IOSEmergencyKitSheet: View {
+    let core: AccountController
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var kitPassword = ""
+    @State private var isVerifyingKit = false
+    @State private var kitError: String?
+    @State private var verifiedKey: SecretKey?
+
+    var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
@@ -334,12 +372,12 @@ struct IOSSettingsSheet: View {
                                 Text("This is your Secret Key. Store the kit somewhere safe — you'll need it to set up a new device.")
                                     .font(Theme.text(14)).foregroundStyle(Theme.label)
                                 
-                                Text(key.formatted).font(Theme.mono(15, .semibold)).textSelection(.enabled)
+                                Text(key.formatted).font(Theme.mono(15, .semibold))
                                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                                     .background(Theme.surfaceHigh, in: RoundedRectangle(cornerRadius: Theme.rInput))
                                 
                                 HStack(spacing: 16) {
-                                    Button { UIPasteboard.general.string = key.formatted } label: {
+                                    Button { IOSPasteboardService().copy(key.formatted, concealed: true) } label: {
                                         Label("Copy Key", systemImage: "doc.on.doc")
                                     }
                                     if let email = core.account?.email {
@@ -393,30 +431,23 @@ struct IOSSettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        showingKitSheet = false
-                        kitPassword = ""
-                        kitError = nil
-                        verifiedKey = nil
-                    }
+                    Button("Close") { dismiss() }
                     .tint(Theme.label)
                 }
             }
         }
         .presentationCornerRadius(Theme.rSheet)
+        .onChange(of: core.phase) { _, phase in
+            if phase != .unlocked { verifiedKey = nil; kitPassword = ""; dismiss() }
+        }
     }
 
     private func verifyKitPassword() {
-        guard let account = core.account else { return }
         kitError = nil
         isVerifyingKit = true
         Task {
             if await core.verifyAccountPassword(kitPassword) {
-                if let key = KeychainStore.loadSecretKey(accountID: account.id) {
-                    self.verifiedKey = key
-                } else {
-                    kitError = "The Secret Key isn't stored on this device."
-                }
+                reveal()
             } else {
                 kitError = "The account password is incorrect."
             }
@@ -425,43 +456,17 @@ struct IOSSettingsSheet: View {
     }
 
     private func verifyKitWithBiometrics() async {
-        guard let account = core.account else { return }
-        let result = await BiometricUnlock.unlock(reason: "reveal your Secret Key")
-        if case .success = result {
-            if let key = KeychainStore.loadSecretKey(accountID: account.id) {
-                self.verifiedKey = key
-            } else {
-                kitError = "The Secret Key isn't stored on this device."
-            }
-        }
+        if case .success = await BiometricUnlock.unlock(reason: "reveal your Secret Key") { reveal() }
     }
 
-    private func settingLabel(_ text: String, icon: String, tint: Color) -> some View {
-        HStack(spacing: 12) {
-            GlossyIcon(symbol: icon, color: tint, size: 30)
-            Text(text).font(Theme.text(16)).foregroundStyle(Theme.primaryLabel)
-        }
-    }
-
-    private var autoLockLabel: String { autoLockMinutes == 0 ? "Immediately" : "\(autoLockMinutes) min" }
-
-    private func cycleAutoLock() {
-        let idx = autoLockOptions.firstIndex(of: autoLockMinutes) ?? 0
-        autoLockMinutes = autoLockOptions[(idx + 1) % autoLockOptions.count]
-    }
-
-    private func setFaceID(_ on: Bool) {
-        faceIDError = nil
-        Task {
-            if on {
-                guard let masterKey = await core.keyStore.masterKey else {
-                    faceIDOn = false; faceIDError = "Unlock first, then enable Face ID."; return
-                }
-                do { try BiometricUnlock.enroll(masterKey: masterKey) }
-                catch { faceIDOn = false; faceIDError = "Couldn't enable Face ID: \(error.localizedDescription)" }
-            } else {
-                BiometricUnlock.disable()
-            }
+    /// The app may have locked while the check was running.
+    private func reveal() {
+        guard core.phase == .unlocked, let account = core.account else { return }
+        kitPassword = ""
+        if let key = KeychainStore.loadSecretKey(accountID: account.id) {
+            verifiedKey = key
+        } else {
+            kitError = "The Secret Key isn't stored on this device."
         }
     }
 }

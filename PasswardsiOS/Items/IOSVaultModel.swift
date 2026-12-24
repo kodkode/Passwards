@@ -91,8 +91,11 @@ final class IOSVaultModel {
     func load() async {
         guard core.phase == .unlocked else { return }
         do {
-            vaults = try await vaultRepo?.allVaults() ?? []
-            summaries = try await items?.allSummaries() ?? []
+            let loadedVaults = try await vaultRepo?.allVaults() ?? []
+            let loadedSummaries = try await items?.allSummaries() ?? []
+            guard core.phase == .unlocked else { return } // locked meanwhile
+            vaults = loadedVaults
+            summaries = loadedSummaries
         } catch {
             // A lock/unlock race or a single undecryptable record must never crash
             // a password manager — keep prior state.
@@ -152,7 +155,7 @@ final class IOSVaultModel {
         Task { [weak self] in                     // inherits @MainActor; resumes on main after the actor hop
             let img = await IOSFaviconLoader.shared.icon(forURLString: url)
             guard let self else { return }
-            self.faviconTasks.remove(host)
+            guard self.faviconTasks.remove(host) != nil else { return } // locked meanwhile
             self.faviconAttempted.insert(host)
             if let img { self.favicons[host] = img }
         }
@@ -179,7 +182,8 @@ final class IOSVaultModel {
         #if DEBUG
         if let seeded = seededItems[id] { return seeded }
         #endif
-        return try? await items?.item(id: id)
+        let item = try? await items?.item(id: id)
+        return core.phase == .unlocked ? item : nil // may have locked meanwhile
     }
 
     func newItem(category: PasswardsCore.Category) -> VaultItem {

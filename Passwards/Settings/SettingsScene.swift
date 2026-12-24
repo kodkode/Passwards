@@ -236,6 +236,11 @@ struct EmergencyKitSheet: View {
         }
         .padding(22)
         .frame(width: 420)
+        .onLock(appState) {
+            password = ""
+            revealedKey = nil
+            dismiss()
+        }
         .task {
             // Lead with Touch ID when it's enrolled and currently allowed.
             if appState.biometricUnlockAllowed {
@@ -330,17 +335,19 @@ struct EmergencyKitSheet: View {
         errorMessage = nil
         isWorking = true
         Task {
-            if await appState.verifyAccountPassword(password) {
-                reveal()
-            } else {
-                errorMessage = "The account password is incorrect."
+            switch await appState.core.whileUnlocked({ await appState.verifyAccountPassword(password) }) {
+            case true?: reveal()
+            case false?: errorMessage = "The account password is incorrect."
+            case nil: break // locked meanwhile
             }
             isWorking = false
         }
     }
 
     private func verifyWithTouchID() async {
-        if case .success = await BiometricUnlock.unlock(reason: "reveal your Secret Key") {
+        if case .success? = await appState.core.whileUnlocked({
+            await BiometricUnlock.unlock(reason: "reveal your Secret Key")
+        }) {
             reveal()
         }
     }
@@ -386,6 +393,12 @@ struct RecoveryCodeSheet: View {
         }
         .padding(22)
         .frame(width: 440)
+        .onLock(appState) {
+            password = ""
+            revealedCode = nil
+            confirmingDisable = false
+            dismiss()
+        }
     }
 
     // MARK: First-time setup
@@ -530,11 +543,10 @@ struct RecoveryCodeSheet: View {
         Task {
             switch action {
             case .view:
-                if await appState.verifyAccountPassword(password) {
-                    revealedCode = await appState.revealRecoveryCode()
-                    if revealedCode == nil { errorMessage = "Couldn't read the recovery code." }
-                } else {
-                    errorMessage = "The account password is incorrect."
+                switch await appState.core.whileUnlocked({ await appState.verifyAccountPassword(password) }) {
+                case true?: await revealCode()
+                case false?: errorMessage = "The account password is incorrect."
+                case nil: break // locked meanwhile
                 }
             case .replace:
                 await create()
@@ -545,7 +557,9 @@ struct RecoveryCodeSheet: View {
 
     private func create() async {
         do {
-            let code = try await appState.createRecoveryCode(currentPassword: password)
+            guard let code = try await appState.core.whileUnlocked({
+                try await appState.createRecoveryCode(currentPassword: password)
+            }) else { return }
             revealedCode = code.formatted
             password = ""
         } catch AppState.RecoveryError.wrongCurrentPassword {
@@ -556,10 +570,17 @@ struct RecoveryCodeSheet: View {
     }
 
     private func touchIDView() async {
-        if case .success = await BiometricUnlock.unlock(reason: "view your recovery code") {
-            revealedCode = await appState.revealRecoveryCode()
-            if revealedCode == nil { errorMessage = "Couldn't read the recovery code." }
+        if case .success? = await appState.core.whileUnlocked({
+            await BiometricUnlock.unlock(reason: "view your recovery code")
+        }) {
+            await revealCode()
         }
+    }
+
+    private func revealCode() async {
+        guard let code = await appState.core.whileUnlocked({ await appState.revealRecoveryCode() }) else { return }
+        revealedCode = code
+        if code == nil { errorMessage = "Couldn't read the recovery code." }
     }
 
     private func disable() async {
@@ -653,6 +674,12 @@ struct ChangePasswordSheet: View {
         }
         .padding(22)
         .frame(width: 420)
+        .onLock(appState) {
+            currentPassword = ""
+            newPassword = ""
+            confirmPassword = ""
+            dismiss()
+        }
     }
 
     private func change() {

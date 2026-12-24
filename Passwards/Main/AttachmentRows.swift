@@ -59,7 +59,7 @@ struct AttachmentDisplayRow: View {
     private func open() {
         guard let metadata else { return }
         Task {
-            guard let data = try? await store.attachments?.decrypt(attachmentID: field.value) else { return }
+            guard let data = await store.decryptAttachment(id: field.value) else { return }
             let dir = AppState.previewTempDirectory
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             // metadata.filename is untrusted (it came from an import). Strip path
@@ -81,7 +81,7 @@ struct AttachmentDisplayRow: View {
         panel.nameFieldStringValue = metadata.filename
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
-            guard let data = try? await store.attachments?.decrypt(attachmentID: field.value) else { return }
+            guard let data = await store.decryptAttachment(id: field.value) else { return }
             try? data.write(to: url, options: .atomic)
         }
     }

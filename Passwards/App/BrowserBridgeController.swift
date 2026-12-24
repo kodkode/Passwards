@@ -15,7 +15,7 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
     /// served once to the extension when that page loads, then cleared.
     private struct PendingFill {
         let itemID: String
-        let domain: String
+        let url: String
         let expires: Date
     }
     private var pendingFill: PendingFill?
@@ -25,13 +25,13 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
     }
 
     /// Stage an Open & Fill for `urlString`, then open it in the browser.
-    /// One-shot and short-lived: only a page on the same registrable domain
-    /// loaded within the next minute receives the credentials.
+    /// One-shot and short-lived: only a page on the same site (and never http
+    /// when we opened https) loaded within the next minute receives the credentials.
     func openAndFill(itemID: String, urlString: String) {
         let candidate = urlString.hasPrefix("http") ? urlString : "https://\(urlString)"
         guard let url = URL(string: candidate),
-              let domain = WatchtowerAuditor.registrableDomain(candidate) else { return }
-        pendingFill = PendingFill(itemID: itemID, domain: domain, expires: Date().addingTimeInterval(60))
+              SiteMatcher.matches(saved: candidate, page: candidate) else { return }
+        pendingFill = PendingFill(itemID: itemID, url: candidate, expires: Date().addingTimeInterval(60))
         NSWorkspace.shared.open(url)
     }
 
@@ -107,6 +107,8 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
             return query(request, store: store)
         case .credentialsFill:
             return await fill(request, store: store)
+        case .credentialsCopy:
+            return await copy(request, store: store)
         case .loginSave:
             return await save(request, store: store)
         case .fillPending:
@@ -117,7 +119,7 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
     private func servePendingFill(_ request: BrowserRequest, store: VaultStore) async -> BrowserResponse {
         guard let pending = pendingFill, Date() < pending.expires,
               let url = request.url,
-              WatchtowerAuditor.registrableDomain(url) == pending.domain else {
+              SiteMatcher.matches(saved: pending.url, page: url) else {
             return BrowserResponse(id: request.id) // nothing staged for this page
         }
         pendingFill = nil // one-shot
@@ -141,9 +143,9 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
     }
 
     private func loginSummaries(matching url: String?, in store: VaultStore) -> [ItemSummary] {
-        guard let url, let domain = WatchtowerAuditor.registrableDomain(url) else { return [] }
+        guard let url else { return [] }
         return allLoginSummaries(in: store).filter { summary in
-            summary.overview.urls.contains { WatchtowerAuditor.registrableDomain($0) == domain }
+            summary.overview.urls.contains { SiteMatcher.matches(saved: $0, page: url) }
         }
     }
 
@@ -160,15 +162,9 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
     }
 
     private func fill(_ request: BrowserRequest, store: VaultStore) async -> BrowserResponse {
-        let allowed: Bool
-        if let url = request.url {
-            // Page-bound: the page URL must actually match the item — a
-            // hostile page can't ask for another site's credentials by ID.
-            allowed = loginSummaries(matching: url, in: store).contains { $0.id == request.itemID }
-        } else {
-            // Popup copy: user-driven, any login.
-            allowed = allLoginSummaries(in: store).contains { $0.id == request.itemID }
-        }
+        // Always page-bound: the page URL must actually match the item, so a
+        // hostile page can't ask for another site's credentials by ID.
+        let allowed = loginSummaries(matching: request.url, in: store).contains { $0.id == request.itemID }
         guard allowed, let itemID = request.itemID, let item = await store.item(id: itemID) else {
             return BrowserResponse(id: request.id, error: "no such credential")
         }
@@ -177,6 +173,19 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
             username: item.details.firstField(withPurpose: .username)?.value ?? "",
             password: item.details.firstField(withPurpose: .password)?.value ?? ""
         )
+    }
+
+    /// The popup's Copy: user-driven, any login. The password goes to the
+    /// clipboard from here and never to the browser.
+    private func copy(_ request: BrowserRequest, store: VaultStore) async -> BrowserResponse {
+        guard let itemID = request.itemID,
+              allLoginSummaries(in: store).contains(where: { $0.id == itemID }),
+              let password = await store.item(id: itemID)?.details.firstField(withPurpose: .password)?.value,
+              appState.phase == .unlocked else {
+            return BrowserResponse(id: request.id, error: "no such credential")
+        }
+        ClipboardManager.copy(password, concealed: true)
+        return BrowserResponse(id: request.id)
     }
 
     private func save(_ request: BrowserRequest, store: VaultStore) async -> BrowserResponse {

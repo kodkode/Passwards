@@ -117,12 +117,11 @@ function addSection(title, rows, fillable) {
     const copyBtn = document.createElement("button");
     copyBtn.textContent = "Copy";
     copyBtn.addEventListener("click", async () => {
-      const creds = await send({ cmd: "fill-credentials", itemID: match.itemID });
-      if (creds?.password != null) {
-        await navigator.clipboard.writeText(creds.password);
-        copyBtn.textContent = "Copied";
-        setTimeout(() => (copyBtn.textContent = "Copy"), 1200);
-      }
+      // The app does the copying, so the password is hidden from clipboard
+      // managers and cleared on its timer and when the vault locks.
+      const result = await send({ cmd: "copy-password", itemID: match.itemID });
+      copyBtn.textContent = !result || result.error || result.locked ? "Failed" : "Copied";
+      setTimeout(() => (copyBtn.textContent = "Copy"), 1200);
     });
     actions.appendChild(copyBtn);
 
@@ -133,9 +132,12 @@ function addSection(title, rows, fillable) {
 
 async function fill(match) {
   const creds = await send({ cmd: "fill-credentials", url: activeTab.url, itemID: match.itemID });
-  if (creds?.error) return;
+  if (creds?.password == null) return;
+  // The tab may have moved to another site since the popup opened; the page
+  // refuses the fill unless it is still the one these credentials are for.
   await chrome.tabs.sendMessage(activeTab.id, {
-    cmd: "fill-form", username: creds.username, password: creds.password,
+    cmd: "fill-form", origin: new URL(activeTab.url).origin,
+    username: creds.username, password: creds.password,
   });
   window.close();
 }

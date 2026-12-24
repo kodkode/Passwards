@@ -49,6 +49,25 @@ public final class AccountController {
     public static let previewTempDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent("2pw-previews", isDirectory: true)
 
+    /// Deletes the decrypted previews. Besides locking, each app calls this at
+    /// launch and on quit, since a crash or quit while unlocked never locks.
+    public static func purgePreviews(in directory: URL = previewTempDirectory) {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// Goes up on every lock. Windows that outlive a lock (Settings sheets) watch
+    /// it to drop revealed or typed secrets.
+    public private(set) var lockCount = 0
+
+    /// Runs `operation` and returns its result, or nil if the vault was locked
+    /// meanwhile, so a slow reveal can't show a secret after the lock.
+    public func whileUnlocked<T>(_ operation: () async throws -> T) async rethrows -> T? {
+        guard phase == .unlocked else { return nil }
+        let session = lockCount
+        let result = try await operation()
+        return phase == .unlocked && lockCount == session ? result : nil
+    }
+
     /// Set when the Secret Key is missing from the Keychain (e.g. fresh machine)
     /// and the lock screen must ask for it.
     public private(set) var needsSecretKeyEntry = false
@@ -70,6 +89,7 @@ public final class AccountController {
     private let autoLock: any AutoLockService
     private let pasteboard: any PasteboardService
     private let appGroupIdentifier: String?
+    private let previewDirectory: URL
     private let remoteAccountLookup: RemoteAccountLookup
 
     public typealias RemoteAccountLookup = @MainActor () async throws -> AccountCrypto.AccountKeyRecord?
@@ -84,12 +104,14 @@ public final class AccountController {
         autoLock: any AutoLockService,
         pasteboard: any PasteboardService,
         appGroupIdentifier: String? = nil,
+        previewDirectory: URL = AccountController.previewTempDirectory,
         remoteAccountLookup: @escaping RemoteAccountLookup = { try await SyncController.fetchRemoteAccount() }
     ) {
         self.sync = sync
         self.autoLock = autoLock
         self.pasteboard = pasteboard
         self.appGroupIdentifier = appGroupIdentifier
+        self.previewDirectory = previewDirectory
         self.remoteAccountLookup = remoteAccountLookup
     }
 
@@ -373,12 +395,15 @@ public final class AccountController {
         guard let secretKey = KeychainStore.loadSecretKey(accountID: account.id) else {
             throw UnlockError.missingSecretKey
         }
+        let session = lockCount
         guard await verifyAccountPassword(currentPassword) else { throw RecoveryError.wrongCurrentPassword }
         let accountID = account.id
         let masterKeyBox = SymmetricKeyBox(key: masterKey)
         let result = try await Task.detached(priority: .userInitiated) {
             try AccountCrypto.enableRecovery(masterKey: masterKeyBox.key, secretKey: secretKey, accountID: accountID)
         }.value
+        // Locked meanwhile: the new code can't be shown, so keep the old one valid.
+        guard lockCount == session else { throw RecoveryError.notUnlocked }
         try await vaultRepository.setRecoveryFields(
             recoveryBlob: result.recoveryBlob, encRecoveryCode: result.encRecoveryCode, accountID: accountID
         )
@@ -617,7 +642,7 @@ public final class AccountController {
             await editorDrafts.flush() // needs the key
             await keyStore.lock()
         }
-        try? FileManager.default.removeItem(at: Self.previewTempDirectory)
+        Self.purgePreviews(in: previewDirectory)
         // Shed every decrypted secret the app holds outside the key store:
         // the in-memory overview cache + any in-progress edit draft, and a
         // password/Secret Key still sitting in the clipboard.
@@ -625,5 +650,6 @@ public final class AccountController {
         pasteboard.clearSecret()
         biometricAutoPrompted = false
         phase = .locked
+        lockCount += 1
     }
 }

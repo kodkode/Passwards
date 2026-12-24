@@ -74,8 +74,10 @@ final class VaultStore {
         // simply has nothing to load.
         guard appState.phase == .unlocked else { return }
         do {
-            vaults = try await vaultRepo?.allVaults() ?? []
-            summaries = try await items?.allSummaries() ?? []
+            guard let loaded = try await appState.core.whileUnlocked({
+                (try await vaultRepo?.allVaults() ?? [], try await items?.allSummaries() ?? [])
+            }) else { return }
+            (vaults, summaries) = loaded
         } catch {
             // A lock/unlock race or a single undecryptable record (e.g. a
             // foreign/corrupt CloudKit record) must never crash a password
@@ -370,7 +372,13 @@ final class VaultStore {
     }
 
     func item(id: String) async -> VaultItem? {
-        try? await items?.item(id: id)
+        // nil if the vault locks meanwhile, so nothing is shown or copied after it.
+        try? await appState.core.whileUnlocked { try await items?.item(id: id) } ?? nil
+    }
+
+    /// nil if the vault locks meanwhile, so no plaintext is written after the lock.
+    func decryptAttachment(id: String) async -> Data? {
+        try? await appState.core.whileUnlocked { try await attachments?.decrypt(attachmentID: id) } ?? nil
     }
 
     /// 1P8's "Open & Fill": open the site and let the browser extension

@@ -11,6 +11,10 @@ enum IOSAppGroup {
 
 /// iOS pasteboard adapter for the shared `PasteboardService` seam.
 struct IOSPasteboardService: PasteboardService {
+    /// `changeCount` of our last secret copy, so locking clears that secret but
+    /// not something copied from another app since.
+    @MainActor private static var lastConcealedChangeCount: Int?
+
     func copy(_ value: String, concealed: Bool) {
         if concealed {
             // Keep secrets off other devices (no Universal Clipboard) and auto-expire.
@@ -18,12 +22,15 @@ struct IOSPasteboardService: PasteboardService {
                 [["public.utf8-plain-text": value]],
                 options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(90)]
             )
+            Self.lastConcealedChangeCount = UIPasteboard.general.changeCount
         } else {
             UIPasteboard.general.string = value
         }
     }
 
     func clearSecret() {
+        defer { Self.lastConcealedChangeCount = nil }
+        guard Self.lastConcealedChangeCount == UIPasteboard.general.changeCount else { return }
         UIPasteboard.general.items = []
     }
 }

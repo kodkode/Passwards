@@ -72,6 +72,9 @@ public struct BrowserRequest: Codable, Sendable, Equatable {
         case credentialsQuery = "credentials.query"
         /// → `username` + `password` for one item; requires prior query.
         case credentialsFill = "credentials.fill"
+        /// Popup "Copy": the app puts the password on the clipboard itself, so it
+        /// is concealed and cleared like any other copy. No secret in the response.
+        case credentialsCopy = "credentials.copy"
         /// Create (or offer to update) a Login item from a submitted form.
         case loginSave = "login.save"
         /// Open & Fill: asked by the content script on page load — returns

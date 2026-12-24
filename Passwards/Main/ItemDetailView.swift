@@ -1,5 +1,6 @@
 import SwiftUI
 import PasswardsCore
+import PasswardsOrchestration
 
 /// Detail column: editor when a draft is active, otherwise the selected item.
 struct ItemDetailContainer: View {
@@ -148,7 +149,7 @@ struct ItemDetailView: View {
 
     private func copyPrimary(_ purpose: FieldPurpose) {
         guard let item, let field = item.details.firstField(withPurpose: purpose), !field.value.isEmpty else { return }
-        ClipboardManager.copy(field.value, concealed: field.kind.isSecret)
+        ClipboardManager.copy(field.value, concealed: field.isSecretWhenCopied)
     }
 
     private func copyOTP() {
@@ -243,7 +244,7 @@ struct ItemDetailView: View {
         if field.kind == .otp, let generator = TOTPGenerator(userInput: field.value) {
             ClipboardManager.copy(generator.code(), concealed: true)
         } else {
-            ClipboardManager.copy(field.value, concealed: field.kind.isSecret)
+            ClipboardManager.copy(field.value, concealed: field.isSecretWhenCopied)
         }
         copiedFieldID = field.id
         Task {

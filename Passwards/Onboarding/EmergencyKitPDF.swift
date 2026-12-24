@@ -5,11 +5,18 @@ import UniformTypeIdentifiers
 /// Renders the Emergency Kit PDF: sign-in details, Secret Key, and a blank
 /// line for the account password — modeled on 1Password's kit.
 enum EmergencyKitPDF {
+    /// The open save dialog, whose handler holds the Secret Key.
+    private static weak var openPanel: NSSavePanel?
+
+    /// Closes an open save dialog on lock, so the kit can't be saved afterwards.
+    static func cancelPendingSave() { openPanel?.cancel(nil) }
+
     static func save(email: String, secretKey: SecretKey, recoveryCode: String? = nil, presentingWindow: NSWindow?) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = "Passwards Emergency Kit.pdf"
         panel.title = "Save Emergency Kit"
+        openPanel = panel
 
         let handler: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { return }
