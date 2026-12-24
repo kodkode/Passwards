@@ -158,6 +158,14 @@ public struct AppDatabase: Sendable {
                 t.add(column: "encRecoveryCode", .blob)   // the code sealed under the master key
             }
         }
+        migrator.registerMigration("v5-vault-sync") { db in
+            // Lets a vault rename update the server's record and win over an older
+            // copy, like items. NULL for vaults last changed before this version.
+            try db.alter(table: "vault") { t in
+                t.add(column: "updatedAt", .datetime)
+                t.add(column: "ckSystemFields", .blob)
+            }
+        }
         return migrator
     }
 
@@ -302,6 +310,10 @@ public struct VaultRecord: Codable, Sendable, FetchableRecord, PersistableRecord
     public var encAttributes: Data
     public var createdAt: Date
     public var syncState: String
+    /// When the attributes last changed. Optional: older rows, backups and synced
+    /// records don't have it, and count as the oldest.
+    public var updatedAt: Date?
+    public var ckSystemFields: Data?
 }
 
 public struct ItemRecord: Codable, Sendable, FetchableRecord, PersistableRecord {

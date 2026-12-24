@@ -83,6 +83,7 @@ public struct BackupStore: Sendable {
             for vault in contents.vaults {
                 var v = vault
                 v.syncState = "pending"
+                v.ckSystemFields = nil
                 try v.insert(db)
             }
             for item in contents.items {

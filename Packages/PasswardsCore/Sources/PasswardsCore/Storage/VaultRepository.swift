@@ -134,7 +134,8 @@ public struct VaultRepository: Sendable {
             encVaultKey: encVaultKey,
             encAttributes: encAttributes,
             createdAt: vault.createdAt,
-            syncState: "pending"
+            syncState: "pending",
+            updatedAt: vault.createdAt
         )
         try await database.writer.write { db in
             try record.insert(db)
@@ -148,9 +149,13 @@ public struct VaultRepository: Sendable {
         let key = try await keyStore.vaultKey(vaultID: vaultID, encVaultKey: record.encVaultKey)
         let encAttributes = try EncryptedBlob.seal(attributes, key: key, aad: "vaultAttrs:\(vaultID)")
         try await database.writer.write { db in
+            // Always later than the version being replaced, even if that one came
+            // from a device whose clock is ahead.
+            let previous = try Date.fetchOne(db, sql: "SELECT updatedAt FROM vault WHERE id = ?", arguments: [vaultID])
+            let updatedAt = max(Date(), previous?.addingTimeInterval(1) ?? .distantPast)
             try db.execute(
-                sql: "UPDATE vault SET encAttributes = ?, syncState = 'pending' WHERE id = ?",
-                arguments: [encAttributes, vaultID]
+                sql: "UPDATE vault SET encAttributes = ?, updatedAt = ?, syncState = 'pending' WHERE id = ?",
+                arguments: [encAttributes, updatedAt, vaultID]
             )
         }
     }

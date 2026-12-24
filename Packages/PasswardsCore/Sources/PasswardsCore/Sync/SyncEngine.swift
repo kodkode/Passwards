@@ -328,7 +328,7 @@ extension SyncEngine: CKSyncEngineDelegate {
                 // Zone removed remotely: re-create and re-push everything.
                 syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
                 try? await database.writer.write { db in
-                    try db.execute(sql: "UPDATE vault SET syncState = 'pending'")
+                    try db.execute(sql: "UPDATE vault SET syncState = 'pending', ckSystemFields = NULL")
                     try db.execute(sql: "UPDATE item SET syncState = 'pending'")
                     try db.execute(sql: "UPDATE attachment SET syncState = 'pending'")
                 }
@@ -355,7 +355,7 @@ extension SyncEngine: CKSyncEngineDelegate {
                 if save.recordID.recordName == "account" {
                     await noteAccountSynced(save)
                 }
-                await markSynced(recordName: save.recordID.recordName)
+                await markSynced(save)
             }
             for deletion in sent.deletedRecordIDs {
                 try? await database.writer.write { db in
@@ -428,7 +428,7 @@ extension SyncEngine: CKSyncEngineDelegate {
             }
             if let id = recordName.dropPrefixOrNil("vault-") {
                 guard let vault = try await database.writer.read({ try VaultRecord.fetchOne($0, key: id) }) else { return nil }
-                return RecordCoder.record(for: vault, recordID: recordID(recordName))
+                return RecordCoder.record(for: vault, recordID: recordID(recordName), baseRecord: archivedRecord(vault.ckSystemFields))
             }
             if let id = recordName.dropPrefixOrNil("item-") {
                 guard let item = try await database.writer.read({ try ItemRecord.fetchOne($0, key: id) }) else { return nil }
@@ -497,9 +497,21 @@ extension SyncEngine: CKSyncEngineDelegate {
                 await noteAccountSynced(record)
 
             case "Vault":
-                guard let vault = RecordCoder.vaultRecord(from: record) else { return }
+                guard var incoming = RecordCoder.vaultRecord(from: record) else { return }
+                incoming.ckSystemFields = RecordCoder.archiveSystemFields(record)
+                let vault = incoming
                 try await database.writer.write { db in
-                    try vault.save(db)
+                    if let local = try VaultRecord.fetchOne(db, key: vault.id), local.syncState == "pending",
+                       (local.updatedAt ?? .distantPast) > (vault.updatedAt ?? .distantPast) {
+                        // The local rename wins and stays pending. Keep the server's
+                        // etag so the next push updates its record.
+                        try db.execute(
+                            sql: "UPDATE vault SET ckSystemFields = ? WHERE id = ?",
+                            arguments: [vault.ckSystemFields, vault.id]
+                        )
+                    } else {
+                        try vault.save(db)
+                    }
                 }
 
             case "Item":
@@ -587,15 +599,51 @@ extension SyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    func markSynced(recordName: String) async {
+    /// Records that CloudKit accepted `record`.
+    func markSynced(_ record: CKRecord) async {
+        let recordName = record.recordID.recordName
+        if let id = recordName.dropPrefixOrNil("vault-") {
+            await markVaultSynced(id, record)
+            return
+        }
         try? await database.writer.write { db in
             if let id = recordName.dropPrefixOrNil("item-") {
                 try db.execute(sql: "UPDATE item SET syncState = 'synced' WHERE id = ? AND syncState = 'pending'", arguments: [id])
-            } else if let id = recordName.dropPrefixOrNil("vault-") {
-                try db.execute(sql: "UPDATE vault SET syncState = 'synced' WHERE id = ?", arguments: [id])
             } else if let id = recordName.dropPrefixOrNil("attach-") {
                 try db.execute(sql: "UPDATE attachment SET syncState = 'synced' WHERE id = ?", arguments: [id])
             }
+        }
+    }
+
+    /// Keeps the new etag, and marks the vault synced unless it was renamed again
+    /// while this save was in flight.
+    private func markVaultSynced(_ id: String, _ record: CKRecord) async {
+        let systemFields = RecordCoder.archiveSystemFields(record)
+        let sent = record["encAttributes"] as? Data
+        try? await database.writer.write { db in
+            try db.execute(sql: "UPDATE vault SET ckSystemFields = ? WHERE id = ?", arguments: [systemFields, id])
+            try db.execute(
+                sql: "UPDATE vault SET syncState = 'synced' WHERE id = ? AND (? IS NULL OR encAttributes = ?)",
+                arguments: [id, sent, sent]
+            )
+        }
+        await requeueVaultIfPending(id)
+    }
+
+    private func requeueVaultIfPending(_ id: String) async {
+        let state = try? await database.writer.read { db in
+            try String.fetchOne(db, sql: "SELECT syncState FROM vault WHERE id = ?", arguments: [id])
+        }
+        if state == "pending" {
+            engine?.state.add(pendingRecordZoneChanges: [.saveRecord(recordID("vault-\(id)"))])
+        }
+    }
+
+    /// The server no longer has this vault, so its etag would fail every save.
+    private func forgetVaultEtag(_ record: CKRecord) async {
+        guard let id = record.recordID.recordName.dropPrefixOrNil("vault-") else { return }
+        try? await database.writer.write { db in
+            try db.execute(sql: "UPDATE vault SET ckSystemFields = NULL WHERE id = ?", arguments: [id])
         }
     }
 
@@ -609,6 +657,10 @@ extension SyncEngine: CKSyncEngineDelegate {
             // An account save either re-queued itself above, was superseded by the
             // server's copy, or halted sync. Never retry it blindly.
             if failure.record.recordType == "Account" { return }
+            if let id = failure.record.recordID.recordName.dropPrefixOrNil("vault-") {
+                await requeueVaultIfPending(id)
+                return
+            }
             if failure.record.recordType == "Item",
                let id = failure.record.recordID.recordName.dropPrefixOrNil("item-") {
                 let stillPending = (try? await database.writer.read { db in
@@ -628,11 +680,13 @@ extension SyncEngine: CKSyncEngineDelegate {
             }
 
         case .zoneNotFound:
+            await forgetVaultEtag(failure.record)
             syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
             syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(failure.record.recordID)])
 
         case .unknownItem:
             // Record deleted server-side while we tried to update it; re-create.
+            await forgetVaultEtag(failure.record)
             syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(failure.record.recordID)])
 
         default:

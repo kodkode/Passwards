@@ -41,11 +41,12 @@ public enum RecordCoder {
 
     // MARK: Vault
 
-    static func record(for vault: VaultRecord, recordID: CKRecord.ID) -> CKRecord {
-        let record = CKRecord(recordType: "Vault", recordID: recordID)
+    static func record(for vault: VaultRecord, recordID: CKRecord.ID, baseRecord: CKRecord? = nil) -> CKRecord {
+        let record = baseRecord ?? CKRecord(recordType: "Vault", recordID: recordID)
         record["encVaultKey"] = vault.encVaultKey
         record["encAttributes"] = vault.encAttributes
         record["createdAt"] = vault.createdAt
+        record["updatedAt"] = vault.updatedAt
         return record
     }
 
@@ -58,7 +59,8 @@ public enum RecordCoder {
             encVaultKey: encVaultKey,
             encAttributes: encAttributes,
             createdAt: record["createdAt"] as? Date ?? Date(),
-            syncState: "synced"
+            syncState: "synced",
+            updatedAt: record["updatedAt"] as? Date
         )
     }
 
