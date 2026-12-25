@@ -15,6 +15,8 @@ final class IOSVaultModel {
 
     private(set) var vaults: [Vault] = []
     private(set) var summaries: [ItemSummary] = []
+    /// Items left out of `summaries` because their stored data is damaged.
+    private(set) var unreadableCount = 0
 
     /// Resolved website icons, keyed by host. A tracked `@Observable` property on the
     /// same object the tabs already observe — mutating it invalidates exactly the rows
@@ -92,15 +94,15 @@ final class IOSVaultModel {
         guard core.phase == .unlocked else { return }
         do {
             let loadedVaults = try await vaultRepo?.allVaults() ?? []
-            let loadedSummaries = try await items?.allSummaries() ?? []
+            let loaded = try await items?.readSummaries()
             guard core.phase == .unlocked else { return } // locked meanwhile
             vaults = loadedVaults
-            summaries = loadedSummaries
+            summaries = loaded?.values ?? []
+            unreadableCount = loaded?.unreadable.count ?? 0
         } catch {
-            // A lock/unlock race or a single undecryptable record must never crash
-            // a password manager — keep prior state.
+            // A lock/unlock race: keep prior state.
             Logger(subsystem: "com.michael.passwards", category: "ios-vault")
-                .error("load failed: \(String(describing: error), privacy: .public)")
+                .error("load failed: \(error.kindForLog, privacy: .public) \(String(describing: error), privacy: .private)")
         }
         resolveFavicons()
     }
@@ -113,6 +115,7 @@ final class IOSVaultModel {
     func clearSecrets() {
         vaults = []
         summaries = []
+        unreadableCount = 0
         favicons = [:]
         faviconTasks = []
         faviconAttempted = []
@@ -128,7 +131,7 @@ final class IOSVaultModel {
     /// calling view's body — the same mechanism `visibleSummaries` uses for `summaries`.
     func favicon(for overview: ItemOverview) -> UIImage? {
         guard overview.iconSymbol?.isEmpty ?? true,
-              let url = overview.urls.first, !url.isEmpty,
+              let url = overview.allWebsites.first, !url.isEmpty,
               let host = IOSFaviconLoader.host(from: url) else { return nil }
         return favicons[host]
     }
@@ -146,7 +149,7 @@ final class IOSVaultModel {
     private func kickFavicon(for overview: ItemOverview) {
         guard IOSFaviconLoader.enabled,
               overview.iconSymbol?.isEmpty ?? true,
-              let url = overview.urls.first, !url.isEmpty,
+              let url = overview.allWebsites.first, !url.isEmpty,
               let host = IOSFaviconLoader.host(from: url),
               favicons[host] == nil,
               !faviconTasks.contains(host),
@@ -215,16 +218,14 @@ final class IOSVaultModel {
             return true
         } catch {
             Logger(subsystem: "com.michael.passwards", category: "ios-vault")
-                .error("write failed: \(String(describing: error), privacy: .public)")
+                .error("write failed: \(error.kindForLog, privacy: .public) \(String(describing: error), privacy: .private)")
             if core.phase == .unlocked { errorMessage = "Couldn’t \(action). Try again." }
             return false
         }
     }
 
     func toggleFavorite(_ summary: ItemSummary) async {
-        var overview = summary.overview
-        overview.isFavorite.toggle()
-        await perform("update favorites") { try await $0.updateOverview(overview, itemID: summary.id) }
+        await perform("update favorites") { try await $0.setFavorite(!summary.overview.isFavorite, itemIDs: [summary.id]) }
     }
 
     func moveToTrash(_ summary: ItemSummary) async -> Bool {
@@ -240,11 +241,7 @@ final class IOSVaultModel {
     }
 
     func setArchived(_ summary: ItemSummary, _ archived: Bool) async -> Bool {
-        var overview = summary.overview
-        overview.isArchived = archived
-        return await perform(archived ? "archive the item" : "unarchive the item") {
-            try await $0.updateOverview(overview, itemID: summary.id)
-        }
+        await perform(archived ? "archive the item" : "unarchive the item") { try await $0.setArchived(archived, itemIDs: [summary.id]) }
     }
 
     // MARK: Browse (favorites / categories / tags / archive / trash)

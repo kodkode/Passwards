@@ -11,18 +11,20 @@ struct SSHAgentTests {
         func identities() async -> [(blob: Data, comment: String)] {
             [(key.publicKeyBlob, key.comment)]
         }
-        func sign(keyBlob: Data, data: Data, flags: UInt32) async -> Data? {
+        func sign(keyBlob: Data, data: Data, flags: UInt32, peer: SocketPeer) async -> Data? {
             keyBlob == key.publicKeyBlob ? try? key.sign(data, flags: flags) : nil
         }
     }
 
+    private let peer = SocketPeer(pid: nil)
+
     private func backend() throws -> OneKeyBackend {
-        OneKeyBackend(key: try SSHKey.parseOpenSSHPrivateKey(SSHKeyTests.ed25519PEM))
+        OneKeyBackend(key: try SSHKey.parse(SSHKeyTests.ed25519PEM))
     }
 
     @Test func requestIdentitiesListsKeys() async throws {
         let backend = try backend()
-        let response = await SSHAgentProtocol.handle(Data([11]), backend: backend)  // REQUEST_IDENTITIES
+        let response = await SSHAgentProtocol.handle(Data([11]), backend: backend, peer: peer)  // REQUEST_IDENTITIES
 
         var reader = SSHWireReader(response)
         #expect(try reader.readByte() == 12)            // SSH_AGENT_IDENTITIES_ANSWER
@@ -40,7 +42,7 @@ struct SSHAgentTests {
         request.writeString(backend.key.publicKeyBlob)
         request.writeString(data)
         request.writeUInt32(0)                           // flags
-        let response = await SSHAgentProtocol.handle(request.data, backend: backend)
+        let response = await SSHAgentProtocol.handle(request.data, backend: backend, peer: peer)
 
         var reader = SSHWireReader(response)
         #expect(try reader.readByte() == 14)             // SSH_AGENT_SIGN_RESPONSE
@@ -61,12 +63,12 @@ struct SSHAgentTests {
         request.writeString(Data("not a real key blob".utf8))
         request.writeString(Data("data".utf8))
         request.writeUInt32(0)
-        let response = await SSHAgentProtocol.handle(request.data, backend: backend)
+        let response = await SSHAgentProtocol.handle(request.data, backend: backend, peer: peer)
         #expect(response == Data([5]))                   // SSH_AGENT_FAILURE
     }
 
     @Test func unknownRequestFails() async throws {
-        let response = await SSHAgentProtocol.handle(Data([99]), backend: try backend())
+        let response = await SSHAgentProtocol.handle(Data([99]), backend: try backend(), peer: peer)
         #expect(response == Data([5]))
     }
 
@@ -74,15 +76,14 @@ struct SSHAgentTests {
         // Full path: real NWListener server ⇄ real POSIX client over a Unix
         // socket, with a real key. Short /tmp path stays under the 104-byte
         // sockaddr_un limit.
-        let key = try SSHKey.parseOpenSSHPrivateKey(SSHKeyTests.ed25519PEM)
+        let key = try SSHKey.parse(SSHKeyTests.ed25519PEM)
         let path = "/tmp/2pw-ssh-\(UUID().uuidString.prefix(8)).sock"
         let server = SSHAgentServer(socketPath: path, backend: OneKeyBackend(key: key))
-        try await server.start()
-        try await Task.sleep(for: .milliseconds(300))  // let the listener bind
+        try server.start()
 
         // The client blocks on POSIX reads, so run it off the test's executor.
         let identities = await Task.detached { SSHAgentClient.listIdentities(socketPath: path) }.value
-        await server.stop()
+        server.stop()
 
         let list = try #require(identities)
         #expect(list.count == 1)
@@ -93,7 +94,7 @@ struct SSHAgentTests {
     @Test func clientParsesIdentitiesAnswer() async throws {
         // The client (used by the CLI) parses exactly what the server emits.
         let backend = try backend()
-        let answer = await SSHAgentProtocol.handle(Data([11]), backend: backend)
+        let answer = await SSHAgentProtocol.handle(Data([11]), backend: backend, peer: peer)
         let identities = try #require(SSHAgentClient.parseIdentitiesAnswer(answer))
         #expect(identities.count == 1)
         #expect(identities[0].keyType == "ssh-ed25519")

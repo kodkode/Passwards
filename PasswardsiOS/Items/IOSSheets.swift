@@ -88,6 +88,8 @@ struct IOSSettingsSheet: View {
     @State private var restoreData: Data?
     @State private var restoreHeader: BackupFile?
     @State private var backupError: String?
+    /// Said after a backup that lacks files which aren't on this iPhone.
+    @State private var backupGap: String?
 
     @State private var showingKitSheet = false
 
@@ -131,7 +133,9 @@ struct IOSSettingsSheet: View {
                 switch result {
                 case .success:
                     backupError = nil
+                    backupGap = backupData?.gap
                 case .failure(let error):
+                    backupGap = nil
                     backupError = "Failed to export backup: \(error.localizedDescription)"
                 }
             }
@@ -271,8 +275,8 @@ struct IOSSettingsSheet: View {
                 Button {
                     Task {
                         do {
-                            let data = try await core.makeBackupData(includeRecovery: true)
-                            self.backupData = BackupDocument(data: data)
+                            let backup = try await core.makeBackup(includeRecovery: true)
+                            self.backupData = BackupDocument(data: backup.data, gap: Self.gapMessage(backup.missingFiles))
                             self.exportingBackup = true
                         } catch {
                             backupError = "Backup failed: \(error.localizedDescription)"
@@ -298,11 +302,21 @@ struct IOSSettingsSheet: View {
                 }
                 .buttonStyle(.plain)
                 
+                if let backupGap {
+                    Text(backupGap).font(Theme.text(12.5)).foregroundStyle(Theme.label).padding(.top, 4)
+                }
                 if let backupError {
                     Text(backupError).font(Theme.text(12.5)).foregroundStyle(Theme.danger).padding(.top, 4)
                 }
             }
         }
+    }
+
+    private static func gapMessage(_ items: [String]) -> String? {
+        guard !items.isEmpty else { return nil }
+        let names = Array(Set(items)).sorted()
+        let list = (names.count > 4 ? Array(names.prefix(3)) + ["\(names.count - 3) more"] : names).formatted(.list(type: .and))
+        return "\(items.count == 1 ? "1 attached file isn’t" : "\(items.count) attached files aren’t") on this iPhone, so the backup doesn’t include \(items.count == 1 ? "it" : "them"): \(list). A backup from your Mac may have \(items.count == 1 ? "it" : "them")."
     }
 
     private var emergencyKitCard: some View {
@@ -665,9 +679,12 @@ struct IdentifiedBackup: Identifiable {
 struct BackupDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.data] }
     var data: Data
-    
-    init(data: Data) {
+    /// What to say about files it lacks.
+    var gap: String?
+
+    init(data: Data, gap: String? = nil) {
         self.data = data
+        self.gap = gap
     }
     
     init(configuration: ReadConfiguration) throws {
@@ -899,9 +916,9 @@ enum IOSEmergencyKitPDF {
             draw("Write your account password here, or leave blank and memorize it.",
                  at: CGPoint(x: 48, y: y + 36), font: UIFont.systemFont(ofSize: 9), color: .gray)
             
-            draw("Your Secret Key is stored only on this iPhone's Keychain and in this document. " +
-                 "Without it, your data cannot be decrypted on a new device.",
-                 at: CGPoint(x: 48, y: 700), font: UIFont.systemFont(ofSize: 9), color: .darkGray)
+            ("You can make a new kit on any device where Passwards is unlocked. Without the Secret Key or a recovery code, nobody can open your vault on a new device." as NSString)
+                .draw(with: CGRect(x: 48, y: 700, width: 516, height: 60), options: [.usesLineFragmentOrigin],
+                      attributes: [.font: UIFont.systemFont(ofSize: 9), .foregroundColor: UIColor.darkGray], context: nil)
         }
     }
 }

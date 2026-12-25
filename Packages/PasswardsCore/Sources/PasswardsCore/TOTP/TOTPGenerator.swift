@@ -13,8 +13,16 @@ public struct TOTPGenerator: Sendable, Equatable {
     public let digits: Int
     public let period: Int
     public let algorithm: Algorithm
+    /// Steam Guard: the same calculation, written with five letters and digits.
+    public let isSteam: Bool
+
+    public init(steamSecret secret: Data) {
+        self.secret = secret
+        (digits, period, algorithm, isSteam) = (5, 30, .sha1, true)
+    }
 
     public init(secret: Data, digits: Int = 6, period: Int = 30, algorithm: Algorithm = .sha1) {
+        isSteam = false
         self.secret = secret
         // Clamp to 4...9. 10^10 overflows the UInt32 used in `hotp` (the old
         // ceiling of 10 trapped at code-generation time on any otpauth URI with
@@ -25,12 +33,16 @@ public struct TOTPGenerator: Sendable, Equatable {
         self.algorithm = algorithm
     }
 
-    /// Builds a generator from either an otpauth:// URI or a bare Base32 secret.
+    /// Builds a generator from an otpauth:// URI, steam://<Base32 secret> or a bare
+    /// Base32 secret.
     public init?(userInput: String) {
         let trimmed = userInput.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.lowercased().hasPrefix("otpauth://") {
             guard let parsed = OTPAuthURI.parse(trimmed) else { return nil }
             self = parsed.generator
+        } else if trimmed.lowercased().hasPrefix("steam://") {
+            guard let secret = Base32.decode(trimmed.dropFirst(8).trimmingCharacters(in: ["/"])) else { return nil }
+            self.init(steamSecret: secret)
         } else {
             guard let secret = Base32.decode(trimmed) else { return nil }
             self.init(secret: secret)
@@ -63,6 +75,15 @@ public struct TOTPGenerator: Sendable, Equatable {
             | (UInt32(mac[offset + 1]) << 16)
             | (UInt32(mac[offset + 2]) << 8)
             | UInt32(mac[offset + 3])
+        if isSteam {
+            let alphabet = Array("23456789BCDFGHJKMNPQRTVWXY")
+            var (rest, code) = (Int(truncated), "")
+            for _ in 0..<digits {
+                code.append(alphabet[rest % alphabet.count])
+                rest /= alphabet.count
+            }
+            return code
+        }
         // Integer power, not `UInt32(pow(10, Double(digits)))`: exact, and with
         // digits clamped to 4...9 the result is ≤ 10^9 < UInt32.max so it can
         // never overflow/trap.
@@ -89,6 +110,12 @@ public enum OTPAuthURI {
             queryItems.first { $0.name.lowercased() == name }?.value
         }
         guard let secretParam = query("secret"), let secret = Base32.decode(secretParam) else { return nil }
+        let label = String(components.path.dropFirst().removingPercentEncoding ?? "")
+        let issuer = query("issuer")
+        let names = [issuer ?? "", String(label.prefix { $0 != ":" }), query("encoder") ?? ""]
+        if names.contains(where: { $0.trimmingCharacters(in: .whitespaces).lowercased() == "steam" }) {
+            return Parsed(generator: TOTPGenerator(steamSecret: secret), label: label, issuer: issuer)
+        }
         let algorithm = TOTPGenerator.Algorithm(rawValue: (query("algorithm") ?? "SHA1").uppercased()) ?? .sha1
         let generator = TOTPGenerator(
             secret: secret,
@@ -96,8 +123,7 @@ public enum OTPAuthURI {
             period: Int(query("period") ?? "") ?? 30,
             algorithm: algorithm
         )
-        let label = components.path.dropFirst().removingPercentEncoding ?? ""
-        return Parsed(generator: generator, label: String(label), issuer: query("issuer"))
+        return Parsed(generator: generator, label: label, issuer: issuer)
     }
 }
 

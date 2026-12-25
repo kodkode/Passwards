@@ -23,8 +23,9 @@ nonisolated enum BrowserHostMode {
         }
 
         // socket → stdout on a second thread; stdin → socket here.
+        let connected = fd
         let reader = Thread {
-            pump(from: fd, to: 1)
+            pump(from: connected, to: 1)
             exit(0) // app closed the connection
         }
         reader.start()

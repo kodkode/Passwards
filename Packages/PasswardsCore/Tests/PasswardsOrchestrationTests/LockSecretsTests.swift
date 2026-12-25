@@ -70,6 +70,32 @@ struct LockSecretsTests {
         #expect(pasteboard.clears == 0)
     }
 
+    @Test("The lock screen knows why it locked, until the next unlock")
+    func lockReason() {
+        let core = unlocked()
+        core.lock(reason: .idle)
+        #expect(core.lockReason == .idle)
+        core.lock() // already locked: the first reason stands
+        #expect(core.lockReason == .idle)
+        core.enterUnlocked()
+        #expect(core.lockReason == nil)
+        core.lock()
+        #expect(core.lockReason == .manual)
+    }
+
+    @Test("The password is due after the chosen time, and when the last unlock lies in the future")
+    func passwordDue() {
+        let now = Date()
+        func due(_ hoursAgo: Double?, every hours: Int) -> Bool {
+            AccountController.isPasswordDue(lastUnlock: hoursAgo.map { now.addingTimeInterval(-$0 * 3600) }, hours: hours, now: now)
+        }
+        #expect(!due(1, every: 24))
+        #expect(due(24, every: 24))
+        #expect(due(nil, every: 24))
+        #expect(due(-1, every: 24))
+        #expect(!due(nil, every: 0) && !due(-1, every: 0)) // never
+    }
+
     @Test("Finishing onboarding after an auto-lock doesn't open the vault")
     func onboardingCannotUndoLock() {
         let core = unlocked()

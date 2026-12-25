@@ -259,8 +259,7 @@ actor IOSFaviconLoader {
     // MARK: SSRF guard (mirrors macOS `FaviconLoader`; applied to every fetched URL)
 
     static func host(from urlString: String) -> String? {
-        let candidate = urlString.hasPrefix("http") ? urlString : "https://\(urlString)"
-        guard let host = URL(string: candidate)?.host()?.lowercased(),
+        guard let host = SiteMatcher.webURL(urlString)?.host()?.lowercased(),
               host.contains("."), isPublicHost(host) else { return nil }
         return host
     }

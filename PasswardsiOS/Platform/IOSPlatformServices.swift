@@ -40,6 +40,7 @@ struct IOSPasteboardService: PasteboardService {
 @MainActor
 final class IOSAutoLockService: AutoLockService {
     var onShouldLock: (() -> Void)?
+    let lockReason: LockReason? = .background
     private(set) var isArmed = false
 
     func start() { isArmed = true }

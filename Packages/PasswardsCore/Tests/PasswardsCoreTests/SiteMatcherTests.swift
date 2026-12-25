@@ -52,4 +52,17 @@ struct SiteMatcherTests {
         #expect(psl.registrableDomain(host: "999.168.1.1") == nil)
         #expect(psl.registrableDomain(host: "1e100.net") == "1e100.net")
     }
+
+    @Test("A site whose name starts with http is not taken for a full URL")
+    func addressesWithoutScheme() {
+        #expect(SiteMatcher.url("httpbin.org")?.absoluteString == "https://httpbin.org")
+        #expect(SiteMatcher.url(" HTTP://a.com ")?.scheme?.lowercased() == "http")
+        #expect(SiteMatcher.webURL("example.com/?next=https://other.com")?.host() == "example.com")
+        #expect(SiteMatcher.url("ssh://server.example.com")?.scheme == "ssh")
+        #expect(SiteMatcher.webURL("ssh://server.example.com") == nil)
+        #expect(SiteMatcher.webURL("") == nil)
+        #expect(SiteMatcher.matches(saved: "httpie.io", page: "https://httpie.io/login"))
+        #expect(!SiteMatcher.matches(saved: "httpie.io", page: "http://httpie.io/login"))
+        #expect(!SiteMatcher.matches(saved: "example.com/?next=https://other.com", page: "https://other.com"))
+    }
 }

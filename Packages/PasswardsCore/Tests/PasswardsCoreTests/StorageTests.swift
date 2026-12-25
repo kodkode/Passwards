@@ -241,4 +241,43 @@ struct StorageTests {
             _ = try await env.items.item(id: item.id)
         }
     }
+
+    @Test("Links stay within a vault: moving drops them, moving back restores them, and a copy elsewhere has none")
+    func linksAcrossVaults() async throws {
+        let env = try await TestEnvironment.make()
+        let other = try await env.vaults.createVault(attributes: VaultAttributes(name: "Other")).id
+        let target = try await env.items.create(VaultItem(vaultID: env.vault.id, overview: ItemOverview(title: "Target")))
+        var item = VaultItem(vaultID: env.vault.id, overview: ItemOverview(title: "Linked"))
+        item.details.sections = [ItemSection(fields: [
+            ItemField(label: "see", kind: .linkedItem, value: target.id),
+            ItemField(label: "sign in with", kind: .signInWith, value: "Google", linkedItemID: target.id),
+            ItemField(label: "password", kind: .concealed, value: "pw", purpose: .password),
+        ])]
+        item = try await env.items.create(item)
+        func fields(_ id: String) async throws -> [ItemField] { try #require(try await env.items.item(id: id)).details.sections[0].fields }
+
+        try await env.items.move(itemIDs: [item.id], toVault: other)
+        #expect(try await fields(item.id).map(\.value) == ["Google", "pw"])
+        #expect(try await fields(item.id)[0].linkedItemID == nil)
+        try await env.items.move(itemIDs: [item.id], toVault: env.vault.id)
+        #expect(try await fields(item.id) == item.details.sections[0].fields)
+
+        #expect(try await fields(env.items.duplicate(itemID: item.id).id).map(\.linkedItemID) == [nil, target.id, nil])
+        let copy = try await env.items.duplicate(itemID: item.id, toVault: other)
+        #expect(try await fields(copy.id).map(\.value) == ["Google", "pw"])
+        #expect(try await fields(copy.id)[0].linkedItemID == nil)
+
+        // Together, they can keep the link.
+        try await env.items.move(itemIDs: [item.id, target.id], toVault: other)
+        #expect(try await fields(item.id) == item.details.sections[0].fields)
+
+        // A link the user removed stays removed.
+        var edited = try #require(try await env.items.item(id: item.id))
+        edited.details.sections[0].fields.removeFirst()
+        edited.details.sections[0].fields[0].linkedItemID = nil
+        try await env.items.update(edited)
+        try await env.items.move(itemIDs: [item.id, target.id], toVault: env.vault.id)
+        #expect(try await fields(item.id).map(\.value) == ["Google", "pw"])
+        #expect(try await fields(item.id)[0].linkedItemID == nil)
+    }
 }

@@ -10,6 +10,7 @@ const steps = {
 
 function show(name) {
   for (const [key, el] of Object.entries(steps)) el.hidden = key !== name;
+  document.getElementById("heading").textContent = name === "done" ? "Connected" : "Connect to Passwards";
 }
 
 chrome.runtime.onMessage.addListener((message) => {
@@ -19,14 +20,14 @@ chrome.runtime.onMessage.addListener((message) => {
 });
 
 async function start() {
+  document.getElementById("code").textContent = "······";
   show("code");
   const result = await chrome.runtime.sendMessage({ cmd: "pair" });
   if (result?.ok) {
     show("done");
-    setTimeout(() => window.close(), 4000);
   } else {
     document.getElementById("error-text").textContent =
-      `Pairing failed: ${result?.error ?? "unknown error"}`;
+      `Not connected: ${result?.error ?? "no answer from Passwards"}.`;
     show("error");
   }
 }

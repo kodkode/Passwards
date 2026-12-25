@@ -37,7 +37,7 @@ final class IOSWatchtowerModel {
             report = fresh
         } catch {
             Logger(subsystem: "com.michael.passwards", category: "ios-watchtower")
-                .error("audit failed: \(String(describing: error), privacy: .public)")
+                .error("audit failed: \(error.kindForLog, privacy: .public) \(String(describing: error), privacy: .private)")
         }
     }
 
@@ -50,6 +50,7 @@ final class IOSWatchtowerModel {
     // MARK: Counts
 
     var compromised: Int { report.items(for: .vulnerablePasswords).count }
+    var breachCheckFailed: Bool { report.incomplete.contains(.vulnerablePasswords) }
     var reused: Int { report.items(for: .reusedPasswords).count }
     var weak: Int { report.items(for: .weakPasswords).count }
     var unsecured: Int { report.items(for: .unsecuredWebsites).count }

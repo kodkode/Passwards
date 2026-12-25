@@ -94,4 +94,26 @@ struct TOTPTests {
         #expect(remaining == 1)
         #expect(generator.secondsRemaining(at: Date(timeIntervalSince1970: 60)) == 30)
     }
+
+    /// The expected codes come from a separate Python calculation of the published Steam
+    /// Guard scheme, not from this code.
+    @Test("Steam codes, from each way the key can be given", arguments: [
+        "steam://ON2XAZLSMR2XAZLSONSWG4TFOQ", "STEAM://on2xazlsmr2xazlsonswg4tfoq/",
+        "otpauth://totp/Steam:me?secret=ON2XAZLSMR2XAZLSONSWG4TFOQ&issuer=Steam",
+        "otpauth://totp/Steam:me?secret=ON2XAZLSMR2XAZLSONSWG4TFOQ",
+        "otpauth://totp/me?secret=ON2XAZLSMR2XAZLSONSWG4TFOQ&issuer=steam&digits=8",
+        "otpauth://totp/me?secret=ON2XAZLSMR2XAZLSONSWG4TFOQ&encoder=steam",
+    ])
+    func steam(input: String) throws {
+        let generator = try #require(TOTPGenerator(userInput: input))
+        #expect(generator.code(at: Date(timeIntervalSince1970: 3_000_030)) == "YRGQJ")
+        #expect(generator.code(at: Date(timeIntervalSince1970: 3_000_029)) == "94R9D")
+        #expect(OneTimePasswordSetup.problem(with: input) == nil)
+    }
+
+    @Test func notSteam() {
+        #expect(TOTPGenerator(userInput: "steam://") == nil)
+        #expect(TOTPGenerator(userInput: "steam://0189") == nil)
+        #expect(TOTPGenerator(userInput: "otpauth://totp/Steamboat:me?secret=ON2XAZLS&issuer=Steamboat")?.code().count == 6)
+    }
 }

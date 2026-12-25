@@ -72,6 +72,6 @@ public final class EditorDraftKeeper {
 
     private func log(_ action: String, _ error: Error) {
         Logger(subsystem: "com.michael.passwards", category: "drafts")
-            .error("draft \(action, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            .error("draft \(action, privacy: .public) failed: \(error.kindForLog, privacy: .public) \(String(describing: error), privacy: .private)")
     }
 }

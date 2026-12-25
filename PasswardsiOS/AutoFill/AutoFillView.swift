@@ -13,6 +13,8 @@ struct AutoFillView: View {
     @State private var password = ""
     @State private var isWorking = false
     @State private var errorMessage: String?
+    /// A login saved for another website, waiting for the user to confirm.
+    @State private var unconfirmed: ItemSummary?
 
     private let bg = Color(red: 0.97, green: 0.96, blue: 0.99)
     private let surface = Color.white
@@ -152,6 +154,11 @@ struct AutoFillView: View {
                 ProgressView().tint(accent).padding()
             }
             
+            if let errorMessage {
+                Text(errorMessage).font(.footnote).foregroundColor(danger)
+                    .padding(.horizontal, 16).padding(.bottom, 8)
+            }
+
             if filteredItems.isEmpty {
                 emptyState
             } else {
@@ -172,10 +179,27 @@ struct AutoFillView: View {
                         }
                         .padding(.vertical, 6)
                     }
+                    .disabled(isWorking)
                 }
                 .listStyle(.plain)
             }
         }
+        .alert("Fill on a different website?", isPresented: Binding(get: { unconfirmed != nil }, set: { if !$0 { unconfirmed = nil } }),
+               presenting: unconfirmed) { summary in
+            Button("Fill Anyway", role: .destructive) { selectCredential(for: summary, confirmed: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { summary in
+            Text("“\(summary.overview.title)” is saved for \(sites(summary.overview.allWebsites) ?? "no website"), but you’re signing in to \(sites(domains) ?? "an unknown website"). A fake website would get your password.")
+        }
+    }
+
+    private func sites(_ addresses: [String]) -> String? {
+        var names: [String] = []
+        for address in addresses {
+            let name = SiteMatcher.webURL(address)?.host() ?? address
+            if !name.isEmpty, !names.contains(name) { names.append(name) }
+        }
+        return names.isEmpty ? nil : names.prefix(3).formatted(.list(type: .and))
     }
 
     private var searchBar: some View {
@@ -211,43 +235,35 @@ struct AutoFillView: View {
     
     private var filteredItems: [ItemSummary] {
         if searchQuery.isEmpty {
-            return items.filter { summary in
-                guard summary.overview.category == .login else { return false }
-                return domains.contains(where: { domain in
-                    summary.overview.urls.contains(where: { url in
-                        SiteMatcher.matches(saved: url, page: domain)
-                    })
-                })
-            }
-        } else {
-            return items.filter { summary in
-                summary.overview.category == .login &&
-                summary.overview.title.lowercased().contains(searchQuery.lowercased())
-            }
+            return items.filter { $0.overview.autofillChoice(on: domains) == .fill }
         }
+        return items.filter { $0.overview.title.localizedCaseInsensitiveContains(searchQuery) }
     }
 
     private func loadItems() async {
-        guard let itemRepo = core.itemRepository else { return }
-        do {
-            let list = try await itemRepo.allSummaries()
-            self.items = list
-        } catch {}
+        guard let list = try? await core.itemRepository?.allSummaries(), core.phase == .unlocked else { return }
+        items = list.filter { $0.overview.category == .login && $0.trashedAt == nil && !$0.overview.isArchived }
     }
 
-    private func selectCredential(for summary: ItemSummary) {
+    private func selectCredential(for summary: ItemSummary, confirmed: Bool = false) {
+        guard !isWorking else { return }
         errorMessage = nil
         isWorking = true
         Task {
             defer { isWorking = false }
-            do {
-                guard let repo = core.itemRepository else { return }
-                if let fullItem = try await repo.item(id: summary.id) {
-                    let username = fullItem.details.firstField(withPurpose: .username)?.value ?? ""
-                    let password = fullItem.details.firstField(withPurpose: .password)?.value ?? ""
-                    onSelect(username, password)
-                }
-            } catch {}
+            guard let item = try? await core.itemRepository?.item(id: summary.id), core.phase == .unlocked else {
+                errorMessage = "This login couldn’t be opened."
+                return
+            }
+            switch item.overview.autofillChoice(on: domains) {
+            case .refuse:
+                errorMessage = "“\(item.overview.title)” can’t be filled here: this page isn’t secure, or you turned off filling for this website."
+            case .ask where !confirmed:
+                unconfirmed = summary
+            case .fill, .ask:
+                onSelect(item.details.firstField(withPurpose: .username)?.value ?? "",
+                         item.details.firstField(withPurpose: .password)?.value ?? "")
+            }
         }
     }
 

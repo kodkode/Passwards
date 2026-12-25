@@ -1,10 +1,14 @@
 import AppKit
+import PasswardsCore
 import PasswardsOrchestration
 
 /// Copies values to the pasteboard, marking secrets as concealed (so clipboard
 /// managers skip them) and auto-clearing after a timeout if nothing else was
 /// copied in the meantime. Secrets also stay on this Mac (no Universal Clipboard).
 enum ClipboardManager {
+    /// The test app gets its own board, so it can't replace what the user copied.
+    static let board = TestMode.isOn ? NSPasteboard(name: .init(TestMode.bundleIdentifier)) : .general
+
     static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 
     /// `changeCount` of the most recent concealed (secret) copy we made. Lets
@@ -22,7 +26,7 @@ enum ClipboardManager {
     }
 
     static func copy(_ value: String, concealed: Bool = false) {
-        let pasteboard = NSPasteboard.general
+        let pasteboard = board
         pasteboard.prepareForNewContents(with: concealed ? .currentHostOnly : [])
         if concealed {
             pasteboard.setString(value, forType: concealedType)
@@ -34,8 +38,8 @@ enum ClipboardManager {
         let seconds = clearAfterSeconds
         guard concealed, seconds > 0 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds)) {
-            if NSPasteboard.general.changeCount == changeCount {
-                NSPasteboard.general.clearContents()
+            if board.changeCount == changeCount {
+                board.clearContents()
             }
         }
     }
@@ -49,9 +53,9 @@ enum ClipboardManager {
         defer { lastConcealedChangeCount = nil }
         // The type check matters after a restart, when the count starts over.
         guard let changeCount = lastConcealedChangeCount,
-              NSPasteboard.general.changeCount == changeCount,
-              NSPasteboard.general.types?.contains(concealedType) == true else { return }
-        NSPasteboard.general.clearContents()
+              board.changeCount == changeCount,
+              board.types?.contains(concealedType) == true else { return }
+        board.clearContents()
     }
 
     /// Protects text the user selects and copies (⌘C, ⌘X, or a menu), such as a
@@ -66,10 +70,10 @@ enum ClipboardManager {
                 MainActor.assumeIsolated(action) // menus only run on the main thread
             }
         }
-        observe(NSMenu.willSendActionNotification) { countBefore = NSPasteboard.general.changeCount }
+        observe(NSMenu.willSendActionNotification) { countBefore = board.changeCount }
         observe(NSMenu.didSendActionNotification) {
             defer { countBefore = nil }
-            let pasteboard = NSPasteboard.general
+            let pasteboard = board
             guard let before = countBefore, pasteboard.changeCount != before,
                   pasteboard.types?.contains(concealedType) != true,
                   let text = pasteboard.string(forType: .string) else { return }

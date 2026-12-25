@@ -8,6 +8,10 @@
 
 const HOST = "com.michael.passwards";
 
+// What this extension speaks. The app says its own version in `status`; an app
+// that says nothing is version 1, and gets only the requests it knows.
+const VERSION = 2;
+
 // chrome.* exists in Chrome/Brave and Safari alike; prefer browser.* when the
 // engine defines it. connectNative routes to the native messaging host on
 // Chrome and to the embedded app-extension on Safari — the wire protocol below
@@ -72,6 +76,9 @@ async function sealRequest(keyBytes, seq, obj, cid) {
 }
 
 async function openResponse(keyBytes, expectedSeq, message) {
+  if (message.type === "error") {
+    throw Object.assign(new Error(message.message || "refused"), { refused: true });
+  }
   if (message.type !== "enc" || message.seq !== expectedSeq) throw new Error("bad sequence");
   const combined = b64.decode(message.payload);
   const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
@@ -107,12 +114,22 @@ async function sessionKeysFromShared(sharedSecret, pairingSecret, extEphPub, app
 
 // ---------------------------------------------------------------- transport
 
-let session = null; // {port, send, receive, sendSeq, recvSeq, pending: Map, queue: []}
+let session = null; // {port, cid, send, receive, sendSeq, recvSeq, rpcID, busy}
+let starting = null; // the handshake in progress, so two requests share one
 
-// Origin-scoped "offer to save" stash: a captured login (incl. password) handed
-// over on pagehide, kept in the worker's memory (NOT page-readable storage),
-// and returned only to a later page load on the same origin in the same tab.
-const pendingSaves = new Map(); // tabId -> { origin, captured }
+// The name shown for this browser in the app. Only a label.
+function browserName({ brands = [], userAgent = "" } = {}) {
+  const known = ["Brave", "Microsoft Edge", "Vivaldi", "Opera", "Google Chrome", "Chromium"];
+  const names = brands.map((b) => b.brand);
+  const brand = known.find((name) => names.includes(name));
+  if (brand) return brand;
+  return /Safari\//.test(userAgent) && !/Chrome\//.test(userAgent) ? "Safari" : undefined;
+}
+
+const client = () => browserName({
+  brands: globalThis.navigator?.userAgentData?.brands,
+  userAgent: globalThis.navigator?.userAgent,
+});
 
 function connectPort() {
   return api.runtime.connectNative(HOST);
@@ -126,7 +143,7 @@ function postRaw(port, message) {
 function nextFromPort(port) {
   return new Promise((resolve, reject) => {
     const onMessage = (m) => { cleanup(); resolve(m); };
-    const onDisconnect = () => { cleanup(); reject(new Error(chrome.runtime.lastError?.message || "disconnected")); };
+    const onDisconnect = () => { cleanup(); reject(new Error(api.runtime.lastError?.message || "disconnected")); };
     const cleanup = () => {
       port.onMessage.removeListener(onMessage);
       port.onDisconnect.removeListener(onDisconnect);
@@ -155,7 +172,7 @@ async function pair(onCode) {
     if (commit.type === "error") throw new Error(commit.message);
     if (commit.type !== "pair-commit" || !commit.commitment) throw new Error("unexpected " + commit.type);
 
-    postRaw(port, { type: "pair-key", cid, publicKey: b64.encode(extPub) });
+    postRaw(port, { type: "pair-key", cid, publicKey: b64.encode(extPub), client: client() });
     const response = await nextFromPort(port);
     if (response.type === "error") throw new Error(response.message);
     if (response.type !== "pair-response") throw new Error("unexpected " + response.type);
@@ -185,6 +202,7 @@ async function pair(onCode) {
       },
       pairingSecret: b64.encode(secret),
     });
+    session = null; // belongs to the pairing before this one
   } finally {
     port.disconnect();
   }
@@ -203,6 +221,7 @@ async function startSession() {
     cid,
     publicKey: stored.staticKeyPair.publicRaw,
     ephemeralKey: b64.encode(ephPub),
+    client: client(),
   });
   const accept = await nextFromPort(port);
   if (accept.type === "error") {
@@ -225,9 +244,17 @@ async function startSession() {
   return session;
 }
 
+// Asking these twice does no harm. The others change something or put a Touch ID
+// question on screen, so they are only repeated when the app refused them unseen.
+const REPEATABLE = new Set(["status", "credentials.query", "item.icons", "login.check", "password.generate"]);
+
 async function rpc(method, params = {}, retried = false) {
-  let s = session;
-  if (!s) s = await startSession();
+  if (!session) {
+    starting ??= startSession().finally(() => { starting = null; });
+    await starting;
+  }
+  const s = session;
+  if (!s) throw new Error("disconnected");
   // Serialize exchanges so seq counters match the app's expectations.
   const run = s.busy.then(async () => {
     const request = { id: ++s.rpcID, method, ...params };
@@ -242,113 +269,387 @@ async function rpc(method, params = {}, retried = false) {
   try {
     return await run;
   } catch (error) {
-    if (session === s) { try { s.port.disconnect(); } catch {} session = null; }
+    if (session === s) session = null;
+    try { s.port.disconnect(); } catch {}
     // The app may have expired or lost this cid's session (Safari relay
     // reconnects, idle TTL, or service-worker suspension). Re-handshake once
     // and retry transparently before surfacing the failure.
-    if (!retried && error.message !== "not-paired") {
-      return rpc(method, params, true);
-    }
+    if (!retried && (error.refused || REPEATABLE.has(method))) return rpc(method, params, true);
     throw error;
   }
 }
 
+// ---------------------------------------------------------------- captured logins
+
+// A login just typed into a page, kept until the user answers "save it?". It
+// stays in the worker's memory and never goes back to any page, so it doesn't
+// matter where the sign-in redirects to: the offer is always for the page it was
+// typed on, and only its site and username are shown.
+const CAPTURE_TTL = 3 * 60 * 1000;
+// An offer that was on screen this long and got ignored isn't repeated.
+const OFFER_SEEN = 15 * 1000;
+
+function createCaptures(now = Date.now) {
+  const byTab = new Map();
+  return {
+    // `url` is the page's own address as the browser reports it, never the tab's:
+    // that one may already belong to the next page.
+    add(tabId, url, { username = "", password, kind = "login", title = "" }) {
+      if (!password) return;
+      byTab.set(tabId, { url, username, password, kind, title, at: now() });
+    },
+    get(tabId) {
+      const entry = byTab.get(tabId);
+      if (entry && now() - entry.at > CAPTURE_TTL) { byTab.delete(tabId); return undefined; }
+      return entry;
+    },
+    drop(tabId) { byTab.delete(tabId); },
+    clear() { byTab.clear(); },
+    // What a page asking "anything to save?" may be offered. The sign-in failed
+    // when the same site shows its sign-in form again.
+    forPage(tabId, pageUrl, showsLoginForm) {
+      const entry = this.get(tabId);
+      if (!entry) return undefined;
+      const failed = entry.kind === "login" && showsLoginForm && sameOrigin(entry.url, pageUrl);
+      const ignored = entry.offeredAt !== undefined && now() - entry.offeredAt > OFFER_SEEN;
+      if (failed || ignored) { byTab.delete(tabId); return undefined; }
+      return entry;
+    },
+    markOffered(entry) { entry.offeredAt ??= now(); },
+  };
+}
+
+function sameOrigin(a, b) {
+  try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
+}
+
+// What the save dialog starts with, or null when there is nothing to save.
+// `check` is the app's answer to login.check.
+function saveOffer(entry, check, lastFilledID) {
+  if (!check || check.error || !check.matches || check.unchanged) return null;
+  const candidates = check.candidates ?? check.matches;
+  const isChange = entry.kind === "change";
+  const existing = check.matches[0]
+    // Many change-password pages don't say whose password it is.
+    ?? (isChange || !entry.username ? candidates.find((c) => c.itemID === lastFilledID) : undefined);
+  return {
+    site: new URL(entry.url).hostname,
+    title: entry.title,
+    username: entry.username,
+    passwordLength: [...entry.password].length,
+    // An update without an itemID: the user has to choose which login it was.
+    mode: existing || (isChange && !entry.username && candidates.length) ? "update" : "new",
+    itemID: existing?.itemID ?? null,
+    // An app from before version 2 decides by itself; then there is no choice.
+    canChoose: !!check.candidates,
+    candidates,
+    vaults: check.vaults ?? [],
+  };
+}
+
+const captures = createCaptures();
+const lastFilled = new Map(); // tabId -> { itemID, origin }
+const usernames = new Map(); // tabId -> { username, origin, at }: step one of a two-step sign-in
+
+function forgetTab(tabId) {
+  captures.drop(tabId);
+  lastFilled.delete(tabId);
+  usernames.delete(tabId);
+}
+
+function lastFilledIn(sender) {
+  const last = lastFilled.get(sender.tab.id);
+  return last && sameOrigin(last.origin, sender.url) ? last.itemID : undefined;
+}
+
+// ---------------------------------------------------------------- settings (no secrets)
+
+async function hiddenSites() {
+  return (await chrome.storage.local.get(["hiddenSites"])).hiddenSites ?? [];
+}
+
+async function isHidden(url) {
+  return (await hiddenSites()).includes(new URL(url).origin);
+}
+
+async function savedRecipe() {
+  return (await chrome.storage.local.get(["recipe"])).recipe ?? { kind: "smart" };
+}
+
 // ---------------------------------------------------------------- routing
 
+let appVersion = 1;
+
+async function appState() {
+  if (!(await getStoredPairing())) return { paired: false };
+  let status;
+  try {
+    status = await rpc("status");
+  } catch (error) {
+    // Disconnected from the app's side: the pairing is gone by now.
+    if (!(await getStoredPairing())) return { paired: false };
+    throw error;
+  }
+  appVersion = status.version ?? 1;
+  if (status.locked) captures.clear(); // nothing typed outlives a lock
+  return { paired: true, locked: !!status.locked, version: appVersion };
+}
+
+// A short mark on the toolbar button: the popup is usually gone by the time a
+// fill or copy it started is done.
+function flash(error) {
+  chrome.action?.setBadgeBackgroundColor?.({ color: "#d9362f" });
+  chrome.action?.setBadgeText?.({ text: error ? "!" : "" });
+  if (error) setTimeout(() => chrome.action?.setBadgeText?.({ text: "" }), 4000);
+}
+
+async function flashing(work) {
+  try {
+    const result = await work();
+    flash(result?.error || result?.filled === false || result?.locked);
+    return result;
+  } catch (error) {
+    flash(true);
+    throw error;
+  }
+}
+
+// Asked by the popup. The tab may have moved to another site during Touch ID;
+// the page refuses the fill unless its origin is still the one approved.
+async function fillTab({ tabId, url, itemID }) {
+  const creds = await rpc("credentials.fill", { url, itemID });
+  if (creds.password == null) return { error: creds.error ?? "Passwards is locked" };
+  lastFilled.set(tabId, { itemID, origin: url });
+  return chrome.tabs.sendMessage(tabId, {
+    cmd: "fill-form", origin: new URL(url).origin, username: creds.username, password: creds.password,
+  });
+}
+
+// The app asks, then hands the login to the next page of that site, once.
+async function openAndFill({ itemID, url }) {
+  const reply = await rpc("app.open", { action: "fill", itemID, url });
+  if (reply.error || reply.locked) return reply;
+  await chrome.tabs.create({ url });
+  return { filled: true };
+}
+
+// Keeps a generated password the page took in the app's history of them. Filling
+// it worked either way, so a failure here is no news for the user.
+function noteUsed(password) {
+  if (appVersion >= 3) rpc("password.used", { password }).catch(() => {});
+}
+
+async function fillCodeInTab({ tabId, url, itemID }) {
+  const result = await rpc("code.fill", { url, itemID });
+  if (!result.code) return { error: result.error ?? "Passwards is locked" };
+  return chrome.tabs.sendMessage(tabId, { cmd: "fill-code", origin: new URL(url).origin, code: result.code });
+}
+
+async function allItems() {
+  if (appVersion < 2) return rpc("credentials.query");
+  const items = [];
+  let page, offset = 0;
+  do {
+    page = await rpc("credentials.query", { detail: true, offset });
+    if (page.error || page.locked) return page;
+    items.push(...page.matches);
+    offset = page.next;
+  } while (offset);
+  return { matches: items, vaults: page.vaults };
+}
+
+// Content scripts. They run beside pages we can't trust, so they can only ask
+// about their own address (`url`, from the browser, not from the message), and
+// only get names, except for the one login the user approved in the app.
+const PAGE_COMMANDS = {
+  async "page-logins"(message, { url, sender }) {
+    if (await isHidden(url)) return { hidden: true };
+    const state = await appState();
+    if (!state.paired || state.locked) return state;
+    const result = await rpc("credentials.query", { url });
+    const matches = result.matches ?? [];
+    const last = lastFilledIn(sender);
+    matches.sort((a, b) => (b.itemID === last) - (a.itemID === last));
+    const icons = state.version >= 2 && matches.length
+      ? (await rpc("item.icons", { itemIDs: matches.slice(0, 30).map((m) => m.itemID) })).icons : {};
+    return { ...state, matches, icons };
+  },
+
+  // Its name was filled in step one of a sign-in: step two lists it first.
+  async "picked-login"({ itemID }, { url, sender }) {
+    const { matches = [] } = await rpc("credentials.query", { url });
+    if (matches.some((match) => match.itemID === itemID)) lastFilled.set(sender.tab.id, { itemID, origin: url });
+    return {};
+  },
+
+  async "fill-item"(message, { url, sender }) {
+    if (!sender.tab.active) return { error: "not in front" };
+    const creds = await rpc("credentials.fill", { url, itemID: message.itemID });
+    if (creds.password == null) return { error: creds.error ?? "Passwards is locked" };
+    lastFilled.set(sender.tab.id, { itemID: message.itemID, origin: url });
+    return { username: creds.username, password: creds.password };
+  },
+
+  async "fill-item-code"(message, { url, sender }) {
+    if (!sender.tab.active) return { error: "not in front" };
+    const result = await rpc("code.fill", { url, itemID: message.itemID });
+    return result.code ? { code: result.code } : { error: result.error ?? "Passwards is locked" };
+  },
+
+  async "suggest-password"(message) {
+    let recipe = await savedRecipe();
+    if (recipe.kind === "pin") recipe = { kind: "smart" }; // too weak for a website
+    const result = await rpc("password.generate", { recipe: { ...recipe, maxLength: message.maxLength } });
+    return { password: result.generated, error: result.error };
+  },
+  // The app takes only a password it generated itself.
+  "used-password"({ password }) { noteUsed(password); return {}; },
+
+  // The page we opened is in front; a background tab didn't ask.
+  async "pending-fill"(message, { url, sender }) {
+    if (!sender.tab.active) return {};
+    // Don't trigger pairing UI from a page load; only ask when paired.
+    if (!(await getStoredPairing())) return {};
+    return rpc("fill.pending", { url });
+  },
+
+  async "remember-username"(message, { url, sender }) {
+    usernames.set(sender.tab.id, { username: message.username, origin: url, at: Date.now() });
+    return {};
+  },
+
+  async "capture"(message, { url, sender }) {
+    if (await isHidden(url)) return {};
+    const step = usernames.get(sender.tab.id);
+    const remembered = step && sameOrigin(step.origin, url) && Date.now() - step.at < CAPTURE_TTL ? step.username : "";
+    captures.add(sender.tab.id, url, { ...message.captured, username: message.captured.username || remembered });
+    setTimeout(() => captures.get(sender.tab.id), CAPTURE_TTL + 1000); // drops it if it is still there
+    return {};
+  },
+
+  async "has-capture"(message, { sender }) { return { captured: !!captures.get(sender.tab.id) }; },
+
+  // Never answers with the password that was typed.
+  async "save-offer"(message, { url, sender }) {
+    const entry = captures.forPage(sender.tab.id, url, message.showsLoginForm);
+    if (!entry) return {};
+    const state = await appState();
+    if (!state.paired || state.locked) { captures.drop(sender.tab.id); return {}; }
+    // Redirects ask again; the app limits how often it compares passwords.
+    entry.check ??= await rpc("login.check", { url: entry.url, username: entry.username, password: entry.password });
+    const last = lastFilled.get(sender.tab.id);
+    const offer = saveOffer(entry, entry.check, last && sameOrigin(last.origin, entry.url) ? last.itemID : undefined);
+    if (!offer) { captures.drop(sender.tab.id); return {}; }
+    captures.markOffered(entry);
+    return { offer };
+  },
+
+  async "save-login"({ mode, itemID, title, username, vaultID }, { sender }) {
+    const entry = captures.get(sender.tab.id);
+    if (!entry) return { error: "It took too long. Sign in again to save this login." };
+    const target = mode === "update" ? { itemID } : { createNew: true, vaultID };
+    const result = await rpc("login.save", {
+      url: entry.url, password: entry.password, title,
+      username: mode === "update" ? entry.username : username,
+      ...(appVersion >= 2 ? target : {}),
+    });
+    if (result.savedItemID) captures.drop(sender.tab.id);
+    return result.locked ? { error: "Passwards is locked. Unlock it and try again." } : { ok: !!result.savedItemID, error: result.error };
+  },
+
+  async "dismiss-offer"(message, { sender }) { captures.drop(sender.tab.id); return {}; },
+  async "unlock"() { return rpc("app.open"); },
+
+  async "hide-site"(message, { url }) {
+    const origin = new URL(url).origin;
+    await chrome.storage.local.set({ hiddenSites: [...new Set([...(await hiddenSites()), origin])] });
+    return {};
+  },
+};
+
+// The popup and the pairing page.
+const EXTENSION_COMMANDS = {
+  "state": () => appState(),
+  async "pair"() {
+    await pair((code) => {
+      chrome.runtime.sendMessage({ event: "pairing-code", code }).catch(() => {});
+    });
+    return { ok: true };
+  },
+  "query": ({ url }) => rpc("credentials.query", { url }),
+  "items": () => allItems(),
+  "icons": ({ itemIDs }) => rpc("item.icons", { itemIDs }),
+  // These run here because the popup closes as soon as the app asks for Touch ID.
+  "fill-tab": (message) => flashing(() => fillTab(message)),
+  "open-fill": (message) => flashing(() => openAndFill(message)),
+  "fill-code-tab": (message) => flashing(() => fillCodeInTab(message)),
+  // The app writes the clipboard; no secret comes back.
+  "copy-password": ({ itemID }) => flashing(() => rpc("credentials.copy", { itemID })),
+  "copy-code": ({ itemID }) => flashing(() => rpc("code.copy", { itemID })),
+  "generate": ({ recipe }) => rpc("password.generate", { recipe }),
+  "copy-generated": ({ password }) => rpc("password.copy", { password }),
+  async "fill-generated"({ tabId, url, password }) {
+    const result = await chrome.tabs.sendMessage(tabId, {
+      cmd: "fill-new-password", origin: new URL(url).origin, password,
+    });
+    if (result?.filled) noteUsed(password);
+    return result;
+  },
+  "open-app": ({ itemID, action }) => rpc("app.open", { itemID, action }),
+  "lock-app"() { captures.clear(); return rpc("app.lock"); },
+  "set-favorite": ({ itemID, on }) => rpc("app.open", { itemID, action: on ? "favorite" : "unfavorite" }),
+  async "hidden-sites"() { return { sites: await hiddenSites() }; },
+  async "show-all-sites"() { await chrome.storage.local.remove(["hiddenSites"]); return {}; },
+  async "site-hidden"({ url }) { return { hidden: await isHidden(url) }; },
+  async "set-site-hidden"({ url, hidden }) {
+    const origin = new URL(url).origin;
+    const others = (await hiddenSites()).filter((site) => site !== origin);
+    await chrome.storage.local.set({ hiddenSites: hidden ? [...others, origin] : others });
+    return { hidden };
+  },
+};
+
+// Which commands a sender may use, and the address it speaks for.
+function route(sender, extensionOrigin) {
+  if (sender.url ? sender.url.startsWith(extensionOrigin) : !sender.tab) return { commands: EXTENSION_COMMANDS };
+  if (!sender.tab) return { commands: {} };
+  // The top page only: a frame could belong to anyone. And no sandboxed page, which
+  // the browser itself doesn't count as the site in its address.
+  if ((sender.frameId !== undefined && sender.frameId !== 0) || sender.origin === "null") return { commands: {} };
+  // Prefer the page's own address: the tab's may already be the next page's.
+  const url = sender.url;
+  if (!/^https?:\/\//.test(url ?? "")) return { commands: {} };
+  return { commands: PAGE_COMMANDS, url };
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message?.cmd) return;
   (async () => {
     try {
-      // A page's content script can only act on its own URL — it must not be
-      // able to request credentials (or save logins) for other sites. Prefer
-      // sender.url: the tab's URL may already belong to the next page.
-      if (sender.tab && ["check-login", "save-login", "pending-fill"].includes(message.cmd)) {
-        message.url = sender.url ?? sender.tab.url;
-      }
-      switch (message.cmd) {
-        case "state": {
-          const paired = !!(await getStoredPairing());
-          if (!paired) return sendResponse({ paired: false });
-          const status = await rpc("status");
-          return sendResponse({ paired: true, locked: !!status.locked });
-        }
-        case "pair": {
-          await pair((code) => {
-            chrome.runtime.sendMessage({ event: "pairing-code", code }).catch(() => {});
-          });
-          return sendResponse({ ok: true });
-        }
-        case "query": {
-          if (sender.tab) return sendResponse({ error: "not allowed" }); // popup only
-          const result = await rpc("credentials.query", { url: message.url });
-          return sendResponse(result);
-        }
-        case "fill-tab": {
-          // Popup only. Done here because the popup closes as soon as the app
-          // asks for Touch ID. The tab may have moved to another site by then;
-          // the page refuses the fill unless its origin is still this one.
-          if (sender.tab) return sendResponse({ error: "not allowed" });
-          const creds = await rpc("credentials.fill", { url: message.url, itemID: message.itemID });
-          if (creds.password == null) return sendResponse({ error: creds.error ?? "Passwards is locked" });
-          return sendResponse(await chrome.tabs.sendMessage(message.tabId, {
-            cmd: "fill-form", origin: new URL(message.url).origin,
-            username: creds.username, password: creds.password,
-          }));
-        }
-        case "check-login": {
-          return sendResponse(await rpc("login.check", {
-            url: message.url, username: message.username, password: message.password,
-          }));
-        }
-        case "copy-password": {
-          // Popup only. The app writes the clipboard; no password comes back.
-          if (sender.tab) return sendResponse({ error: "not allowed" });
-          return sendResponse(await rpc("credentials.copy", { itemID: message.itemID }));
-        }
-        case "pending-fill": {
-          // The page we opened is in front; a background tab didn't ask.
-          if (!sender.tab?.active) return sendResponse({});
-          // Don't trigger pairing UI from a page load; only ask when paired.
-          if (!(await getStoredPairing())) return sendResponse({});
-          const result = await rpc("fill.pending", { url: message.url });
-          return sendResponse(result);
-        }
-        case "save-login": {
-          const result = await rpc("login.save", {
-            url: message.url, username: message.username,
-            password: message.password, title: message.title,
-          });
-          return sendResponse(result);
-        }
-        case "stash-pending-save": {
-          if (sender.tab) {
-            try {
-              pendingSaves.set(sender.tab.id, {
-                origin: new URL(sender.tab.url).origin,
-                captured: message.captured,
-              });
-            } catch {}
-          }
-          return sendResponse({ ok: true });
-        }
-        case "pop-pending-save": {
-          const entry = sender.tab ? pendingSaves.get(sender.tab.id) : undefined;
-          if (sender.tab) pendingSaves.delete(sender.tab.id);
-          // Only return it to a page on the same origin it was captured on —
-          // never leak credentials across a cross-origin redirect.
-          let captured = null;
-          try {
-            if (entry && sender.tab && new URL(sender.tab.url).origin === entry.origin) {
-              captured = entry.captured;
-            }
-          } catch {}
-          return sendResponse(captured);
-        }
-        default:
-          return sendResponse({ error: "unknown command" });
-      }
+      const { commands, url } = route(sender, chrome.runtime.getURL(""));
+      if (!Object.hasOwn(commands, message.cmd)) return sendResponse({ error: "not allowed" });
+      sendResponse(await commands[message.cmd](message, { url, sender }));
     } catch (error) {
       sendResponse({ error: error.message });
     }
   })();
   return true; // keep sendResponse alive across awaits
 });
+
+chrome.tabs.onRemoved?.addListener(forgetTab);
+
+chrome.commands?.onCommand?.addListener(async (command, tab) => {
+  try {
+    if (command === "fill-login") {
+      tab ??= (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+      flash(!await chrome.tabs.sendMessage(tab.id, { cmd: "shortcut-fill" }));
+    } else if (command === "lock") {
+      await EXTENSION_COMMANDS["lock-app"]();
+    }
+  } catch { flash(true); } // not a web page, or no app
+});
+
+// The pairing secret is in storage.local; content scripts have no need to read it.
+chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })?.catch?.(() => {});
+
+if (typeof module !== "undefined") module.exports = { browserName, createCaptures, saveOffer, route, CAPTURE_TTL, OFFER_SEEN };

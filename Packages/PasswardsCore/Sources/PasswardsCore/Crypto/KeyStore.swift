@@ -25,6 +25,10 @@ public actor KeyStore {
         vaultKeys[vaultID] = key
     }
 
+    func forgetVaultKey(vaultID: String) {
+        vaultKeys[vaultID] = nil
+    }
+
     /// Unwraps and caches a vault key from its stored wrapped form.
     public func vaultKey(vaultID: String, encVaultKey: Data) throws -> SymmetricKey {
         if let cached = vaultKeys[vaultID] { return cached }

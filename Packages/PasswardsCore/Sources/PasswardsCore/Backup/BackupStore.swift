@@ -15,8 +15,9 @@ public struct BackupStore: Sendable {
 
     public enum StoreError: Error { case noAccount, insufficientDiskSpace }
 
-    /// Gathers every row plus each attachment's ciphertext file.
-    public func collect() async throws -> (account: AccountRecord, contents: BackupContents) {
+    /// Gathers every row plus each attachment's ciphertext file. `missingFiles` are the
+    /// attachments in use whose file couldn't be read, so isn't in the backup.
+    public func collect() async throws -> (account: AccountRecord, contents: BackupContents, missingFiles: [AttachmentRecord]) {
         let (account, vaults, items, versions, attachments) = try await database.writer.read { db in
             (
                 try AccountRecord.fetchOne(db),
@@ -29,16 +30,22 @@ public struct BackupStore: Sendable {
         guard let account else { throw StoreError.noAccount }
 
         var files: [String: Data] = [:]
+        var missing: [AttachmentRecord] = []
         for attachment in attachments {
             let url = attachmentsDirectory.appendingPathComponent(attachment.id)
-            if let data = try? Data(contentsOf: url) { files[attachment.id] = data }
+            if let data = try? Data(contentsOf: url) {
+                files[attachment.id] = data
+            } else if ![AttachmentRecord.added, AttachmentRecord.dropped].contains(attachment.syncState) {
+                missing.append(attachment)
+            }
         }
 
         let contents = BackupContents(
             vaults: vaults, items: items, itemVersions: versions,
-            attachments: attachments, attachmentFiles: files
+            attachments: attachments, attachmentFiles: files,
+            collections: try await database.syncMetaValue(key: CollectionStore.key)
         )
-        return (account, contents)
+        return (account, contents, missing)
     }
 
     /// Replaces the entire local vault with the backup's contents. Restored rows
@@ -66,6 +73,11 @@ public struct BackupStore: Sendable {
     /// every restored row's ciphertext already on disk — never a row pointing at
     /// a missing file.
     public func restore(account: AccountRecord, contents: BackupContents) async throws {
+        // The IDs become file names, and a crafted backup could name a path elsewhere.
+        let attachmentIDs = Set(contents.attachments.map(\.id))
+        guard attachmentIDs.allSatisfy({ UUID(uuidString: $0) != nil }), attachmentIDs.isSuperset(of: contents.attachmentFiles.keys) else {
+            throw BackupError.unreadable
+        }
         try FileManager.default.createDirectory(at: attachmentsDirectory, withIntermediateDirectories: true)
         try ensureDiskSpace(for: contents.attachmentFiles)
 
@@ -90,6 +102,8 @@ public struct BackupStore: Sendable {
                 var i = item
                 i.syncState = "pending"
                 i.ckSystemFields = nil
+                // Another 30 days, or an old backup's trash would be emptied at the first sync.
+                if i.trashedAt != nil { i.trashedAt = Date() }
                 try i.insert(db)
             }
             for version in contents.itemVersions {
@@ -99,8 +113,11 @@ public struct BackupStore: Sendable {
             }
             for attachment in contents.attachments {
                 var a = attachment
-                a.syncState = "pending"
+                if ![AttachmentRecord.added, AttachmentRecord.dropped].contains(a.syncState) { a.syncState = "pending" }
                 try a.insert(db)
+            }
+            if let collections = contents.collections {
+                try AppDatabase.setSyncMetaValue(db, collections, key: CollectionStore.key)
             }
         }
 

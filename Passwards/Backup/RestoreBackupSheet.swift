@@ -30,66 +30,64 @@ struct RestoreBackupSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Restore from Backup")
-                .font(.title3.bold())
-
-            Text("Backup from **\(header.account.email)**, created \(header.createdAt.formatted(date: .abbreviated, time: .shortened)).")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-            if appState.account != nil {
-                Label("This replaces everything on this Mac with the backup's contents.", systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
-            }
-
-            if useRecoveryCode {
-                TextField("Recovery Code", text: $recoveryCode, prompt: Text("RC-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"))
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout.monospaced())
-                SecureField("New Password", text: $newPassword, prompt: Text("New password (10+ characters)"))
-                    .textFieldStyle(.roundedBorder)
-                if !newPassword.isEmpty {
-                    StrengthBar(score: newScore)
+        TransferPage(title: "Restore from Backup", close: isWorking ? nil : { dismiss() }) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Backup of \(header.account.email), made \(header.createdAt.formatted(date: .long, time: .shortened)).")
+                if appState.account != nil {
+                    TransferNote(text: "This replaces everything in Passwards on this Mac. Items that are in neither the backup nor iCloud are lost.")
                 }
-                SecureField("Confirm New Password", text: $confirmPassword, prompt: Text("Confirm new password"))
-                    .textFieldStyle(.roundedBorder)
+
+                if useRecoveryCode {
+                    labeled("Recovery code") {
+                        TextField("Recovery code", text: $recoveryCode, prompt: Text("RC-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"))
+                            .transferField().font(.system(size: 13, design: .monospaced))
+                    }
+                    labeled("New account password") {
+                        SecureField("New account password", text: $newPassword, prompt: Text("At least 10 characters")).transferField()
+                        if !newPassword.isEmpty { StrengthBar(score: newScore) }
+                        SecureField("Repeat new password", text: $confirmPassword, prompt: Text("Repeat the new password")).transferField()
+                        if !confirmPassword.isEmpty, confirmPassword != newPassword {
+                            Text("The passwords don’t match.").font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    labeled("Account password") {
+                        SecureField("Account password", text: $password, prompt: Text("The one you used when the backup was made")).transferField()
+                    }
+                    labeled("Secret Key") {
+                        TextField("Secret Key", text: $secretKey, prompt: Text("A3-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX"))
+                            .transferField().font(.system(size: 13, design: .monospaced))
+                    }
+                }
+
+                Button(useRecoveryCode ? "Use the account password and Secret Key instead" : "Use a recovery code instead") {
+                    useRecoveryCode.toggle()
+                    errorMessage = nil
+                }
+                .buttonStyle(.link)
+
+                if let errorMessage { TransferNote(kind: .error, text: errorMessage) }
+            }
+            .font(.system(size: 13))
+            .disabled(isWorking)
+            .padding(.horizontal, 24)
+            .padding(.top, 4)
+            .padding(.bottom, 18)
+        } footer: {
+            if isWorking {
+                ProgressView().controlSize(.small)
+                Text("Restoring…").font(.system(size: 13)).foregroundStyle(.secondary)
             } else {
-                SecureField("Account Password", text: $password, prompt: Text("Account password"))
-                    .textFieldStyle(.roundedBorder)
-                TextField("Secret Key", text: $secretKey, prompt: Text("A3-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX"))
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout.monospaced())
-            }
-
-            Button(useRecoveryCode ? "Use account password & Secret Key instead" : "Use a recovery code instead") {
-                useRecoveryCode.toggle()
-                errorMessage = nil
-            }
-            .buttonStyle(.link)
-
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.callout)
-                    .foregroundStyle(.red)
-            }
-
-            HStack {
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                Button {
-                    restore()
-                } label: {
-                    if isWorking { ProgressView().controlSize(.small) } else { Text("Restore") }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!formValid || isWorking)
+                Button("Cancel") { dismiss() }.buttonStyle(.transferSecondary)
+                Button("Restore", action: restore)
+                    .buttonStyle(.transferPrimary)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!formValid)
             }
         }
-        .padding(22)
-        .frame(width: 460)
+        .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
+        .interactiveDismissDisabled(isWorking)
         .onLock(appState) {
             password = ""
             secretKey = ""
@@ -97,6 +95,13 @@ struct RestoreBackupSheet: View {
             newPassword = ""
             confirmPassword = ""
             dismiss()
+        }
+    }
+
+    private func labeled(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            TransferHeading(title)
+            content()
         }
     }
 
@@ -110,15 +115,15 @@ struct RestoreBackupSheet: View {
         Task {
             do {
                 if useRecoveryCode {
-                    try await appState.restoreBackup(fileData: fileData, recoveryCode: recoveryCode, newPassword: newPassword)
+                    try await appState.restoreBackup(fileData: fileData, recoveryCode: recoveryCode.trimmingCharacters(in: .whitespacesAndNewlines), newPassword: newPassword)
                 } else {
                     try await appState.restoreBackup(fileData: fileData, password: password, typedSecretKey: secretKey)
                 }
                 dismiss()
             } catch AppState.BackupRestoreError.wrongCredentials {
                 errorMessage = useRecoveryCode
-                    ? "That recovery code didn't work. Check it and try again."
-                    : "Incorrect password or Secret Key."
+                    ? "That recovery code didn’t work. Check it and try again."
+                    : "The password or Secret Key is wrong. Check both and try again."
             } catch {
                 errorMessage = "Restore failed: \(error.localizedDescription)"
             }

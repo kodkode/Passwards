@@ -171,4 +171,110 @@ struct ItemSavingTests {
         try await Task.sleep(for: .milliseconds(80))
         #expect(await keeper.load()?.item.id == next.id)
     }
+
+    @Test("Every added field merges: the edit's change wins, an untouched one takes the stored value")
+    func mergeAdditions() throws {
+        let url = ItemField(label: "website", kind: .url, value: "https://a.com")
+        let date = ItemField(label: "expires", kind: .date, value: "2030-01-01")
+        var base = VaultItem(vaultID: "v")
+        base.details.sections = [ItemSection(title: "S", fields: [url, date])]
+        func changed(_ item: VaultItem, _ tag: String, days: Int) -> VaultItem {
+            var item = item
+            item.overview.iconAttachmentID = tag
+            item.details.location = ItemLocation(label: tag)
+            item.details.expiryAlert = ExpiryAlert(fieldID: date.id, leadDays: days)
+            item.details.sections[0].kind = SectionKind(rawValue: tag)
+            item.details.sections[0].fields[0].autofillRule = AutofillRule(rawValue: tag)
+            item.details.sections[0].fields[0].linkedItemID = tag
+            return item
+        }
+        func check(_ item: VaultItem, _ tag: String, days: Int) {
+            #expect(item.overview.iconAttachmentID == tag)
+            #expect(item.details.location?.label == tag)
+            #expect(item.details.expiryAlert?.leadDays == days)
+            #expect(item.details.sections[0].kind?.rawValue == tag)
+            #expect(item.details.sections[0].fields[0].autofillRule?.rawValue == tag)
+            #expect(item.details.sections[0].fields[0].linkedItemID == tag)
+        }
+        let mine = changed(base, "mine", days: 1), theirs = changed(base, "theirs", days: 2)
+        check(ItemMerge.merge(edited: mine, base: base, current: theirs), "mine", days: 1)
+        check(ItemMerge.merge(edited: base, base: base, current: theirs), "theirs", days: 2)
+        check(ItemMerge.merge(edited: mine, base: base, current: base), "mine", days: 1)
+
+        // Without its date field the reminder has nothing to count from.
+        var removed = mine
+        removed.details.sections[0].fields.removeLast()
+        #expect(ItemMerge.merge(edited: removed, base: mine, current: mine).details.expiryAlert == nil)
+    }
+
+    @Test("A Password item with a username becomes a Login")
+    func passwordBecomesLogin() async throws {
+        let env = try await makeEnv()
+        var item = login(env.vault.id)
+        item.overview.category = .password
+        #expect(try await env.saver.create(item).overview.category == .login)
+        item = login(env.vault.id)
+        item.overview.category = .password
+        item.details.sections[0].fields[0].value = ""
+        #expect(try await env.saver.create(item).overview.category == .password)
+    }
+
+    @Test("An item saved without a title is named after its category")
+    func untitled() async throws {
+        let env = try await makeEnv()
+        var item = login(env.vault.id)
+        item.overview.title = "  "
+        let created = try await env.saver.create(item)
+        #expect(created.overview.title == PasswardsCore.Category.login.displayName)
+        var edited = created
+        edited.overview.title = ""
+        #expect(try await env.saver.save(edited, base: created).overview.title == PasswardsCore.Category.login.displayName)
+    }
+
+    @Test("What a save returns already leaves websites with a rule out of the plain ones")
+    func savedItemHasRules() async throws {
+        let env = try await makeEnv()
+        var item = login(env.vault.id)
+        item.details.sections[0].fields.append(
+            ItemField(label: "website", kind: .url, value: "https://never.com", autofillRule: .never))
+        let created = try await env.saver.create(item)
+        #expect(!created.overview.urls.contains("https://never.com"))
+        #expect(created.overview.allWebsites.contains("https://never.com"))
+        var edited = created
+        edited.details.notes = "n"
+        #expect(try await !env.saver.save(edited, base: created).overview.urls.contains("https://never.com"))
+    }
+
+    @Test("Creating an item again with its files keeps the ones already stored")
+    func createTwiceWithFiles() async throws {
+        let env = try await makeEnv()
+        let field = ItemField(label: "Scan", kind: .file)
+        let item = VaultItem(vaultID: env.vault.id, details: ItemDetails(sections: [ItemSection(fields: [field])]))
+        let files = [field.id: ItemRepository.NewFile(filename: "a.txt", data: Data("a".utf8))]
+        let first = try await env.saver.create(item, files: files)
+        let second = try await env.saver.create(item, files: files)
+        #expect(!first.details.sections[0].fields[0].value.isEmpty)
+        #expect(second.details.sections[0].fields[0].value == first.details.sections[0].fields[0].value)
+    }
+
+    @Test("Touch ID is kept only for the account that was already on this device")
+    @MainActor func touchIDAfterRecovery() {
+        #expect(!AccountController.touchIDIsStale(localAccountID: "a", recoveredAccountID: "a"))
+        #expect(AccountController.touchIDIsStale(localAccountID: nil, recoveredAccountID: "a"))
+        #expect(AccountController.touchIDIsStale(localAccountID: "b", recoveredAccountID: "a"))
+    }
+
+    @Test("Tags merge one by one")
+    func tagMerge() {
+        func tags(_ base: [String], edited: [String], current: [String]) -> [String] {
+            var items = (0..<3).map { _ in login("v") }
+            for (i, tags) in [edited, base, current].enumerated() { items[i].overview.tags = tags }
+            return ItemMerge.merge(edited: items[0], base: items[1], current: items[2]).overview.tags
+        }
+        #expect(tags(["Work"], edited: ["Work", "new"], current: ["Job"]) == ["Job", "new"])
+        #expect(tags(["a", "b"], edited: ["b"], current: ["a", "b", "c"]) == ["b", "c"])
+        #expect(tags(["a", "b"], edited: ["b", "a"], current: ["a", "b"]) == ["b", "a"])
+        #expect(tags(["a"], edited: ["a", "x"], current: ["a", "x"]) == ["a", "x"])
+        #expect(tags(["a"], edited: ["a"], current: []) == [])
+    }
 }

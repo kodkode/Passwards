@@ -6,6 +6,8 @@ import Foundation
 struct SSHWireWriter {
     private(set) var data = Data()
 
+    mutating func append(_ bytes: Data) { data.append(bytes) }
+
     mutating func writeByte(_ value: UInt8) { data.append(value) }
 
     mutating func writeUInt32(_ value: UInt32) {
@@ -38,7 +40,6 @@ enum SSHWireError: Error, Equatable {
     case truncated
     case unsupportedKeyType(String)
     case malformedKey
-    case encryptedKeyUnsupported
 }
 
 struct SSHWireReader {
@@ -50,7 +51,7 @@ struct SSHWireReader {
         self.offset = data.startIndex
     }
 
-    var isAtEnd: Bool { offset >= data.endIndex }
+    var remaining: Data { data[offset...] }
 
     mutating func readByte() throws -> UInt8 {
         guard offset < data.endIndex else { throw SSHWireError.truncated }
@@ -75,5 +76,18 @@ struct SSHWireReader {
 
     mutating func readStringUTF8() throws -> String {
         String(decoding: try readString(), as: UTF8.self)
+    }
+}
+
+extension String {
+    /// Safe to show in a prompt, a terminal, or a one-line file entry: control
+    /// characters and text-direction overrides become spaces.
+    public var singleLine: String {
+        String(String.UnicodeScalarView(unicodeScalars.map { scalar in
+            switch scalar.value {
+            case 0..<0x20, 0x7F..<0xA0, 0x2028...0x202E, 0x2066...0x2069: " "
+            default: scalar
+            }
+        }))
     }
 }

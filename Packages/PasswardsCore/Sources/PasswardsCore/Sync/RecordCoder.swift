@@ -28,7 +28,7 @@ public enum RecordCoder {
         guard let accountID = record["accountID"] as? String,
               let email = record["email"] as? String,
               let kdfSalt = record["kdfSalt"] as? Data,
-              let kdfIterations = record["kdfIterations"] as? Int,
+              let kdfIterations = record["kdfIterations"] as? Int, KeyDerivation.allowedIterations.contains(kdfIterations),
               let encMasterKey = record["encMasterKey"] as? Data else { return nil }
         return .init(
             accountID: accountID, email: email, kdfSalt: kdfSalt, kdfIterations: kdfIterations,
@@ -58,9 +58,9 @@ public enum RecordCoder {
             id: id,
             encVaultKey: encVaultKey,
             encAttributes: encAttributes,
-            createdAt: record["createdAt"] as? Date ?? Date(),
+            createdAt: StoredDate.checked(record["createdAt"] as? Date) ?? Date(),
             syncState: "synced",
-            updatedAt: record["updatedAt"] as? Date
+            updatedAt: StoredDate.checked(record["updatedAt"] as? Date)
         )
     }
 
@@ -92,9 +92,9 @@ public enum RecordCoder {
             encOverview: encOverview,
             encDetails: encDetails,
             contentVersion: record["contentVersion"] as? Int ?? 1,
-            createdAt: record["createdAt"] as? Date ?? Date(),
-            updatedAt: record["updatedAt"] as? Date ?? Date(),
-            trashedAt: record["trashedAt"] as? Date,
+            createdAt: StoredDate.checked(record["createdAt"] as? Date) ?? Date(),
+            updatedAt: StoredDate.checked(record["updatedAt"] as? Date ?? Date()) ?? Date(timeIntervalSince1970: 0), // an impossible date wins no conflict
+            trashedAt: (record["trashedAt"] as? Date).map { StoredDate.checked($0) ?? Date() },
             syncState: "synced",
             ckSystemFields: nil
         )

@@ -68,6 +68,7 @@ struct IOSItemEditorView: View {
                     .lineLimit(3...8)
             }
         }
+        .disabled(saving) // what's typed now would be in neither the item nor the draft
         .navigationTitle("\(isNew ? "New" : "Edit") \(draft.overview.category.displayName)")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -145,7 +146,10 @@ private struct EditorFieldRow: View {
 
     @ViewBuilder private var input: some View {
         switch field.kind {
-        case .concealed, .sshKey:
+        case .file, .linkedItem:
+            // The value is an internal ID: changing it would lose the file or link.
+            Text("Change this on your Mac.").foregroundStyle(.secondary)
+        case .concealed, .sshKey, .unknown:
             HStack(spacing: 8) {
                 Group {
                     if revealed {
@@ -163,13 +167,15 @@ private struct EditorFieldRow: View {
                 }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
 
-                Button {
-                    field.value = PasswordGenerator.random()
-                    revealed = true
-                } label: {
-                    Image(systemName: "key.fill")
+                if field.kind == .concealed {
+                    Button {
+                        field.value = PasswordGenerator.random()
+                        revealed = true
+                    } label: {
+                        Image(systemName: "key.fill")
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Theme.accent)
                 }
-                .buttonStyle(.plain).foregroundStyle(Theme.accent)
             }
             if field.kind == .concealed && !field.value.isEmpty {
                 StrengthBar(score: PasswordStrength.score(field.value))

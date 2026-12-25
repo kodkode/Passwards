@@ -39,12 +39,29 @@ struct IOSHomeTab: View {
     var body: some View {
         TabScaffold(title: accountGreeting(vault.core), subtitle: "Let's keep things secure",
                     onSettings: { present(.settings) }, onAdd: { present(.add) }) {
+            if vault.unreadableCount > 0 { unreadableCard }
             nudgeCard
             promoCard
             favoritesSection
             recentSection
             if active.isEmpty { emptyState }
         }
+    }
+
+    private var unreadableCard: some View {
+        Card {
+            HStack(spacing: 12) {
+                GlossyIcon(symbol: "exclamationmark.triangle.fill", color: Theme.warn, size: 40)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(vault.unreadableCount == 1 ? "1 item couldn’t be read" : "\(vault.unreadableCount) items couldn’t be read")
+                        .font(Theme.text(15, .bold)).foregroundStyle(Theme.primaryLabel)
+                    Text("Everything else is fine, and nothing was deleted. An update to Passwards or a backup may help.")
+                        .font(Theme.text(13.5)).foregroundStyle(Theme.label)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var nudgeCard: some View {
@@ -264,6 +281,18 @@ struct IOSSentinelTab: View {
                     }
                 }
                 .buttonStyle(PressScale())
+            }
+
+            if watchtower.breachCheckFailed {
+                Card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Couldn’t check for leaked passwords").font(Theme.title(16, .semibold)).foregroundStyle(Theme.primaryLabel)
+                        Text("You may be offline, so some leaked passwords may be missing here.")
+                            .font(Theme.text(13.5)).foregroundStyle(Theme.label).fixedSize(horizontal: false, vertical: true)
+                        Button("Try Again") { Task { await watchtower.run() } }
+                            .font(Theme.text(14, .semibold)).foregroundStyle(Theme.accent)
+                    }
+                }
             }
         }
         .task { await watchtower.runIfStale() }

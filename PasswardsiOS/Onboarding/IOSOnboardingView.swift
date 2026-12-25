@@ -23,6 +23,9 @@ struct IOSOnboardingView: View {
     @State private var password = ""
     @State private var confirmPassword = ""
     @State private var signInSecretKey = ""
+    @State private var isScanning = false
+    @State private var scannedCode: SetupCode?
+    @FocusState private var passwordFocused: Bool
     @State private var isWorking = false
     @State private var errorMessage: String?
     @State private var result: AccountController.OnboardingResult?
@@ -233,14 +236,26 @@ struct IOSOnboardingView: View {
         OnboardingCard(title: "Sign in",
                        subtitle: "Your vault will be downloaded from iCloud. You need the account password and the Secret Key from your Emergency Kit.") {
             field { SecureField("Account Password", text: $password, prompt: Text("Account password"))
-                .textContentType(.password) }
+                .textContentType(.password).focused($passwordFocused) }
             field {
                 TextField("Secret Key", text: $signInSecretKey,
                           prompt: Text("A3-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX"), axis: .vertical)
                     .font(Theme.mono(14)).textInputAutocapitalization(.characters).autocorrectionDisabled().lineLimit(2...4)
             }
-            Text("Your Secret Key starts with “A3-” and has 7 groups.")
-                .font(Theme.text(12)).foregroundStyle(Theme.label)
+            if let scannedCode, scannedCode.secretKey.formatted == signInSecretKey {
+                Label("Got the Secret Key for \(scannedCode.email). Now type your account password.", systemImage: "checkmark.circle.fill")
+                    .font(Theme.text(13)).foregroundStyle(Theme.accent)
+            } else {
+                Text("Your Secret Key starts with “A3-” and has 7 groups.")
+                    .font(Theme.text(12)).foregroundStyle(Theme.label)
+            }
+            if IOSCodeScanner.isSupported {
+                Button { isScanning = true } label: {
+                    Label("Scan Code from Your Mac", systemImage: "qrcode.viewfinder")
+                        .font(Theme.text(15, .medium)).frame(minHeight: 44)
+                }
+                .foregroundStyle(Theme.accent).disabled(isWorking)
+            }
             errorText
             HStack {
                 Button("Back") { step = .welcome }.foregroundStyle(Theme.label)
@@ -249,6 +264,13 @@ struct IOSOnboardingView: View {
                     if isWorking { ProgressView().tint(Theme.accentText) } else { Text("Sign In").font(Theme.text(16, .bold)) }
                 }
                 .buttonStyle(PrimaryPill()).disabled(password.isEmpty || signInSecretKey.isEmpty || isWorking)
+            }
+        }
+        .fullScreenCover(isPresented: $isScanning, onDismiss: { if scannedCode != nil, password.isEmpty { passwordFocused = true } }) {
+            IOSCodeScanner { code in
+                signInSecretKey = code.secretKey.formatted
+                scannedCode = code
+                errorMessage = nil
             }
         }
     }

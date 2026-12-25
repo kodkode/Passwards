@@ -1,7 +1,7 @@
 import SwiftUI
-import PasswardsOrchestration
 import AppKit
 import PasswardsCore
+import PasswardsOrchestration
 
 /// Entry point: the same binary is either the GUI app or a headless
 /// native-messaging host. Chromium browsers launch the manifest's binary
@@ -26,167 +26,159 @@ enum Boot {
 
 struct PasswardsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var appState = AppState()
-    @State private var quickAccess: QuickAccessController?
-    @AppStorage("showMenuBarExtra") private var showMenuBarExtra = true
-    @AppStorage(SettingsKeys.theme) private var theme = "system"
+
+    private var appState: AppState { appDelegate.appState }
 
     var body: some Scene {
         Window("Passwards", id: "main") {
             RootView(appState: appState)
-                .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
                 .background(WindowConfigurator())
-                .task {
-                    await appState.bootstrap()
-                    if quickAccess == nil {
-                        quickAccess = QuickAccessController(appState: appState)
-                    }
-                }
+                .background(SecondKeys(appState: appState))
+                .interfaceSettings()
+                .modifier(OpenWindowProvider())
         }
-        // 1P8-style window: no title text, standard-height unified toolbar over
-        // the content area, sidebar running full-height with the traffic lights
-        // inside it. The sidebar uses macOS's native `.sidebar` material — but
-        // that's behind-window vibrancy, so it only frosts when the window is
-        // non-opaque. WindowConfigurator (on RootView) sets isOpaque=false with
-        // a clear backing so the desktop shows through the sidebar, exactly like
-        // 1Password 8, Finder, and Mail. The content columns paint their own
-        // opaque backgrounds, so only the sidebar frosts.
-        .windowToolbarStyle(.unified(showsTitle: false))
+        // No system title bar or toolbar: the main window draws its own flat top
+        // bar like 1P8, and WindowConfigurator lines the traffic lights up with it.
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1278, height: 857)
         .commands {
-            CommandGroup(after: .appSettings) {
-                Button("Lock Passwards") {
-                    appState.lock()
-                }
-                .keyboardShortcut("l", modifiers: [.shift, .command])
-                .disabled(appState.phase != .unlocked)
-
-                Button("Quick Access") {
-                    quickAccess?.toggle()
-                }
-            }
-            // The items must always be present (disabled when locked), not gated
-            // behind an `if` — a CommandGroup that starts empty at launch never
-            // makes SwiftUI create the File menu for this single-`Window` scene,
-            // and unlocking doesn't retroactively add it. Always-present content
-            // keeps the File menu rendered, with the items greyed out until unlock.
-            CommandGroup(replacing: .importExport) {
-                Button("Import…") {
-                    if let store = appState.vaultStore { ImportExport.importOnePux(appState: appState, store: store) }
-                }
-                .disabled(appState.phase != .unlocked)
-                Button("Import from CSV…") {
-                    if let store = appState.vaultStore { ImportExport.importCSV(appState: appState, store: store) }
-                }
-                .disabled(appState.phase != .unlocked)
-                Divider()
-                Button("Export Logins as CSV…") {
-                    if let store = appState.vaultStore { ImportExport.exportCSV(appState: appState, store: store) }
-                }
-                .disabled(appState.phase != .unlocked)
-                Button("Export All Items as JSON…") {
-                    if let store = appState.vaultStore { ImportExport.exportJSON(appState: appState, store: store) }
-                }
-                .disabled(appState.phase != .unlocked)
-                Divider()
-                Button("Save Encrypted Backup…") {
-                    Backup.saveBackup(appState: appState)
-                }
-                .disabled(appState.phase != .unlocked)
-            }
-            CommandGroup(replacing: .help) {
-                HelpMenuItems()
-            }
+            AppCommands(appDelegate: appDelegate)
+            QuitCommands()
         }
+
+        ItemWindow.scene(appState: appState)
 
         Window("Passwards Help", id: "help") {
             HelpView()
         }
+        .defaultSize(width: 960, height: 700)
+        .windowResizability(.contentMinSize)
+        .commandsRemoved() // the Help menu opens it
+
+        Window("Keyboard Shortcuts", id: ShortcutListView.windowID) {
+            ShortcutListView()
+        }
         .windowResizability(.contentSize)
+        .commandsRemoved()
 
         Settings {
             SettingsScene(appState: appState)
         }
-
-        MenuBarExtra("Passwards", systemImage: "lock.shield.fill", isInserted: $showMenuBarExtra) {
-            Button("Open Passwards") {
-                NSApp.activate()
-                NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
-            }
-            Button("Quick Access  ⇧⌘Space") {
-                quickAccess?.toggle()
-            }
-            Divider()
-            Button("Lock  ⇧⌘L") {
-                appState.lock()
-            }
-            .disabled(appState.phase != .unlocked)
-            Divider()
-            Button("Quit Passwards") {
-                NSApp.terminate(nil)
-            }
-        }
     }
 }
 
-/// The "Help" menu: opens the in-app guide window. (Replaces the default empty
-/// macOS Help menu.)
-private struct HelpMenuItems: View {
+/// Hands SwiftUI's window opener to code outside the views.
+private struct OpenWindowProvider: ViewModifier {
     @Environment(\.openWindow) private var openWindow
 
+    func body(content: Content) -> some View {
+        content.onAppear { AppWindows.shared.openWindow = openWindow }
+    }
+}
+
+/// Second keys for menu commands, which can have only one: ⌘= zooms in like ⌘+, which
+/// needs Shift on many keyboards, and ⌃⌘S is the Mac's usual key for the sidebar.
+private struct SecondKeys: View {
+    let appState: AppState
+    @AppStorage(SettingsKeys.interfaceZoom) private var zoom = 1.0
+
     var body: some View {
-        Button("Passwards Help") {
-            openWindow(id: "help")
+        Group {
+            Button("") { zoom = InterfaceMetrics.step(from: zoom, up: true) }
+                .keyboardShortcut("=", modifiers: .command)
+            Button("") { appState.vaultStore?.toggleSidebar() }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+                .disabled(appState.phase != .unlocked)
         }
-        .keyboardShortcut("?", modifiers: .command)
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 }
 
 struct RootView: View {
     let appState: AppState
+    @Environment(\.interface) private var interface
 
     var body: some View {
+        page
+            .modifier(UnlockTick(phase: phaseKind))
+            .modifier(FirstUnlock(appState: appState))
+    }
+
+    private var phaseKind: UnlockTick.AppPhaseKind {
+        switch appState.phase {
+        case .locked: .locked
+        case .unlocked: .unlocked
+        default: .other
+        }
+    }
+
+    @ViewBuilder
+    private var page: some View {
         switch appState.phase {
         case .loading:
-            // The window is non-opaque (see WindowConfigurator), so every phase
-            // must paint its own backdrop or the desktop bleeds through.
-            ZStack {
-                Theme.detailBackground.ignoresSafeArea()
-                ProgressView()
-            }
-            .frame(minWidth: 760, minHeight: 560)
+            SplitScreen { ProgressView().controlSize(.small) }
         case .onboarding:
+            #if DEBUG
+            if TestDriver.showsDatabaseError {
+                DatabaseErrorView(appState: appState)
+            } else {
+                OnboardingFlow(appState: appState, step: TestDriver.onboardingStep)
+            }
+            #else
             OnboardingFlow(appState: appState)
+            #endif
         case .databaseError:
             DatabaseErrorView(appState: appState)
         case .locked:
             LockScreenView(appState: appState)
         case .unlocked:
             MainWindow(appState: appState)
-                .frame(minWidth: 900, minHeight: 560)
+                // Zoomed columns need more room, but the window must still fit a small screen.
+                .frame(minWidth: min(680 * max(interface.zoom, 1), 1000), minHeight: 480)
         }
     }
 }
 
-/// Makes the main window non-opaque so the sidebar's native behind-window
-/// `.sidebar` material can sample the desktop and frost, like 1Password 8,
-/// Finder, and Mail. `window` is nil while `makeNSView` runs, so configuration
-/// hops to the next runloop and repeats in `updateNSView` so the first
-/// appearance isn't missed. Only the sidebar shows through — the item-list and
-/// detail columns paint their own opaque backgrounds.
+/// Lines the traffic lights up with the custom top bar. AppKit puts them back on
+/// every title-bar layout, so this repeats after each one. `window` is nil while
+/// `makeNSView` runs, hence `viewDidMoveToWindow`.
 private struct WindowConfigurator: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { Self.configure(view.window) }
-        return view
+    final class ConfiguratorView: NSView {
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            window.backgroundColor = NSColor(Theme.sidebarBackground)
+            AppWindows.shared.register(main: window)
+            let names = [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification,
+                         NSWindow.didResignKeyNotification, NSWindow.didExitFullScreenNotification]
+            observers = names.map { name in
+                NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.placeTrafficLights() }
+                }
+            }
+            placeTrafficLights()
+            DispatchQueue.main.async { [weak self] in self?.placeTrafficLights() }
+        }
+
+        func placeTrafficLights() {
+            guard let window, !window.styleMask.contains(.fullScreen),
+                  let close = window.standardWindowButton(.closeButton),
+                  let container = close.superview?.superview else { return }
+            let height = WindowMetrics.topBarCenter * 2
+            container.frame = NSRect(x: 0, y: window.frame.height - height, width: window.frame.width, height: height)
+            for (index, type) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
+                guard let button = window.standardWindowButton(type) else { continue }
+                button.setFrameOrigin(NSPoint(x: 24 + CGFloat(index) * 23 - button.frame.width / 2,
+                                              y: (height - button.frame.height) / 2))
+            }
+        }
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { Self.configure(nsView.window) }
-    }
-
-    private static func configure(_ window: NSWindow?) {
-        guard let window else { return }
-        window.isOpaque = false
-        window.backgroundColor = .clear
-    }
+    func makeNSView(context: Context) -> ConfiguratorView { ConfiguratorView() }
+    func updateNSView(_ nsView: ConfiguratorView, context: Context) { nsView.placeTrafficLights() }
 }

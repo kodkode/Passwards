@@ -37,8 +37,18 @@ extension ItemField {
 @MainActor
 public protocol AutoLockService: AnyObject {
     var onShouldLock: (() -> Void)? { get set }
+    /// Why it is calling `onShouldLock`; the lock screen can say so.
+    var lockReason: LockReason? { get }
     func start()
     func stop()
+}
+
+extension AutoLockService {
+    public var lockReason: LockReason? { nil }
+}
+
+public enum LockReason: Sendable {
+    case manual, idle, sleep, screenLocked, screensaver, background
 }
 
 /// Reports app foreground state so the lock screen can auto-prompt biometrics on

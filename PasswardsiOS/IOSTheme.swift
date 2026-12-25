@@ -336,7 +336,7 @@ struct ItemIcon: View {
             IconTile(colorToken: overview.iconColor ?? overview.category.colorToken, symbol: symbol, size: size)
         } else if let favicon {
             FaviconImage(image: favicon, size: size)
-        } else if overview.category == .login || !overview.urls.isEmpty {
+        } else if overview.category == .login || !overview.allWebsites.isEmpty {
             MonogramTile(title: overview.title, size: size)
         } else {
             CategoryIcon(category: overview.category, size: size)

@@ -166,7 +166,13 @@ private struct IOSFieldRow: View {
     @State private var revealed = false
     @State private var copied = false
 
-    private var canReveal: Bool { field.kind == .concealed || field.kind == .sshKey }
+    private var canReveal: Bool {
+        // A kind this version doesn't know may be a secret.
+        if case .unknown = field.kind { return true }
+        return field.kind == .concealed || field.kind == .sshKey
+    }
+    /// The stored value of these is an internal ID.
+    private var opensOnMac: Bool { field.kind == .file || field.kind == .linkedItem }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -182,7 +188,9 @@ private struct IOSFieldRow: View {
                                 Image(systemName: revealed ? "eye.slash" : "eye").font(.callout)
                             }.buttonStyle(.plain).foregroundStyle(Theme.label)
                         }
-                        Image(systemName: "doc.on.doc").font(.callout).foregroundStyle(Theme.label)
+                        if !opensOnMac {
+                            Image(systemName: "doc.on.doc").font(.callout).foregroundStyle(Theme.label)
+                        }
                     }
                 }
             }
@@ -192,12 +200,12 @@ private struct IOSFieldRow: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { copy() }
+        .onTapGesture { if !opensOnMac { copy() } }
     }
 
     @ViewBuilder private var value: some View {
         switch field.kind {
-        case .concealed, .sshKey:
+        case .concealed, .sshKey, .unknown:
             if revealed {
                 Text(coloredSecret(field.value)).font(Theme.mono(15)) // no text selection: the system Copy would skip the concealed clipboard
                     .lineLimit(field.kind == .sshKey ? 8 : 1)
@@ -207,6 +215,9 @@ private struct IOSFieldRow: View {
             }
         case .otp:
             TOTPRow(secret: field.value)
+        case .file, .linkedItem:
+            Text(field.kind == .file ? "Attached file. Open it on your Mac." : "Linked item. Open it on your Mac.")
+                .font(Theme.text(16)).foregroundStyle(Theme.label)
         case .url:
             Button { if let url = normalizedURL(field.value) { openURL(url) } } label: {
                 Text(field.value).font(Theme.text(16)).foregroundStyle(Theme.accent).lineLimit(1)
@@ -266,5 +277,5 @@ private func coloredSecret(_ secret: String) -> AttributedString {
 }
 
 private func normalizedURL(_ s: String) -> URL? {
-    URL(string: s.hasPrefix("http") ? s : "https://\(s)")
+    SiteMatcher.webURL(s)
 }

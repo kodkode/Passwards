@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import Observation
 import PasswardsCore
@@ -27,6 +28,8 @@ public final class SyncController {
     public private(set) var status: DisplayStatus = .disabled
     private var engine: SyncEngine?
     public var onRemoteChanges: (() -> Void)?
+    /// For `AccountController`; the closure above belongs to the app.
+    @ObservationIgnored var afterSync: (() -> Void)?
 
     public init() {}
 
@@ -34,6 +37,7 @@ public final class SyncController {
     /// CloudKit APIs crash (uncatchably) without it, so never touch them unless
     /// this returns true.
     public static var hasCloudKitEntitlement: Bool {
+        if TestMode.isOn { return false }
         #if os(macOS)
         guard let task = SecTaskCreateFromSelf(nil) else { return false }
         guard let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-services" as CFString, nil) else {
@@ -83,8 +87,10 @@ public final class SyncController {
                     case .accountUnavailable: self.status = .accountUnavailable
                     case .accountConflict: self.status = .accountConflict
                     }
-                    if wasSyncing && self.status == .idle {
+                    // Also after a problem: what did arrive has to be shown.
+                    if wasSyncing && self.status != .syncing {
                         self.onRemoteChanges?()
+                        self.afterSync?()
                     }
                 }
             }
@@ -130,7 +136,72 @@ public final class SyncController {
         await engine.manualSync()
     }
 
-    /// Fetch the remote account for the new-device sign-in flow.
+    /// The other Passwards account in iCloud; nil if there is none (any more).
+    public func otherCloudAccount() async throws -> OtherCloudAccount? {
+        #if DEBUG
+        if TestMode.isOn { return .init(id: "old", email: "tester@example.com", items: 12, lastChange: Date(timeIntervalSince1970: 1_780_000_000)) }
+        #endif
+        guard let engine else { throw LookupError.other("Sync is off.") }
+        do { return try await engine.otherCloudAccount() } catch { throw LookupError(error) }
+    }
+
+    /// A replacement that failed. `hasBegun`: iCloud may already hold this account; then
+    /// the next sync finishes it. Otherwise nothing was changed.
+    public struct ReplacementFailure: Error {
+        public let reason: LookupError
+        public let hasBegun: Bool
+    }
+
+    /// Puts this vault in the place of the other account in iCloud, see
+    /// `SyncEngine.replaceCloudAccount`, and starts syncing.
+    public func replaceCloudAccount(_ old: String) async throws -> ReplacementOutcome {
+        #if DEBUG
+        if TestMode.isOn {
+            try await Task.sleep(for: .seconds(1))
+            if pretendsOffline { throw ReplacementFailure(reason: .offline, hasBegun: false) }
+            status = .idle
+            return .replaced
+        }
+        #endif
+        guard let engine else { throw ReplacementFailure(reason: .other("Sync is off."), hasBegun: false) }
+        let outcome: ReplacementOutcome
+        do {
+            outcome = try await engine.replaceCloudAccount(old)
+        } catch {
+            throw ReplacementFailure(reason: LookupError(error), hasBegun: (try? await engine.hasReplacement()) ?? true)
+        }
+        // Not awaited: uploading a large vault can take minutes.
+        if outcome == .replaced { Task { await engine.manualSync() } }
+        return outcome
+    }
+
+    #if DEBUG
+    private var pretendsOffline = false
+    /// For the test app, which has no iCloud.
+    public func pretendConflict(offline: Bool) {
+        guard TestMode.isOn else { return }
+        pretendsOffline = offline
+        status = .accountConflict
+    }
+    #endif
+
+    /// Why iCloud couldn't be asked for the account.
+    public enum LookupError: Error, Equatable {
+        case offline
+        case notSignedIn // to iCloud on this device
+        case other(String)
+
+        public init(_ error: Error) {
+            switch (error as? CKError)?.code {
+            case .networkUnavailable, .networkFailure, .serviceUnavailable, .requestRateLimited, .zoneBusy: self = .offline
+            case .notAuthenticated, .accountTemporarilyUnavailable: self = .notSignedIn
+            default: self = (error as? URLError) != nil ? .offline : .other(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Fetch the remote account for the new-device sign-in flow. nil when iCloud has
+    /// none; throws CloudKit's own error (see `LookupError`) when it couldn't be asked.
     public static func fetchRemoteAccount() async throws -> AccountCrypto.AccountKeyRecord? {
         guard hasCloudKitEntitlement else { return nil }
         return try await SyncEngine.fetchRemoteAccount(containerIdentifier: containerIdentifier)

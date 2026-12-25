@@ -28,10 +28,10 @@ public enum AppPhase: Equatable {
 @Observable
 public final class AccountController {
     public private(set) var phase: AppPhase = .loading
-    public private(set) var account: AccountRecord?
+    public internal(set) var account: AccountRecord?
 
     public let keyStore = KeyStore()
-    public private(set) var database: AppDatabase?
+    public internal(set) var database: AppDatabase?
     public private(set) var vaultRepository: VaultRepository?
     public private(set) var itemRepository: ItemRepository?
     public private(set) var attachmentStore: AttachmentStore?
@@ -44,6 +44,19 @@ public final class AccountController {
         guard let itemRepository, let vaultRepository else { return nil }
         return ItemSaver(items: itemRepository, vaults: vaultRepository)
     }
+
+    // Private data kept on this device only, sealed and readable while unlocked; nil
+    // until the vault is open. They keep nothing in memory, but whoever reads them
+    // must drop what it read on lock.
+
+    /// When and how often items were used.
+    public var itemUsage: ItemUsageStore? { database.map { ItemUsageStore(database: $0, keyStore: keyStore) } }
+    /// Recent searches, the last sidebar place, and similar.
+    public var uiState: UIStateStore? { database.map { UIStateStore(database: $0, keyStore: keyStore) } }
+    /// Named sets of vaults.
+    public var collections: CollectionStore? { database.map { CollectionStore(database: $0, keyStore: keyStore) } }
+    /// SSH agent and command-line requests.
+    public var activityLog: ActivityLogStore? { database.map { ActivityLogStore(database: $0, keyStore: keyStore) } }
 
     /// Decrypted attachment previews live here while unlocked; wiped on lock.
     public static let previewTempDirectory = FileManager.default.temporaryDirectory
@@ -58,6 +71,56 @@ public final class AccountController {
     /// Goes up on every lock. Windows that outlive a lock (Settings sheets) watch
     /// it to drop revealed or typed secrets.
     public private(set) var lockCount = 0
+
+    /// Why the vault is locked; nil after launch, or when the platform didn't say.
+    public private(set) var lockReason: LockReason?
+
+    /// Why the last Touch ID (Face ID) unlock didn't work; nil if it was only
+    /// cancelled. Cleared by the next attempt or unlock.
+    public private(set) var biometricProblem: BiometricProblem?
+
+    public enum BiometricProblem: Sendable {
+        case unavailable         // e.g. the lid is closed
+        case notRecognized       // the finger was refused
+        case lockedOut           // too many failed attempts
+        case fingerprintsChanged // has to be set up again
+    }
+
+    /// What Touch ID can do for the lock screen right now.
+    public enum TouchIDStatus: Sendable {
+        case off
+        case ready
+        /// It's on, but the account password has to be typed first.
+        case passwordDue
+        case unavailable
+        case lockedOut
+    }
+
+    /// Asks the Keychain and the sensor, so read it when something changed rather
+    /// than on every redraw.
+    public var touchIDStatus: TouchIDStatus {
+        guard biometrics.isOn else { return .off }
+        if isPasswordDue || !biometrics.isEnrolled { return .passwordDue }
+        return switch biometrics.problem {
+        case nil: .ready
+        case .unavailable: .unavailable
+        case .lockedOut: .lockedOut
+        }
+    }
+
+    /// Settings that another program had changed and that were put back, at an unlock or
+    /// while unlocked. Until `dismissRestoredSettings`.
+    public private(set) var restoredSettings: [String] = []
+    /// For whoever keeps a copy of those settings. At an unlock, called before the vault opens.
+    public var onSettingsRestored: (() -> Void)?
+
+    /// Touch ID was on, but couldn't be set up again after the password was due.
+    public private(set) var touchIDNotRestored: TouchIDFailure?
+    public enum TouchIDFailure: Sendable { case fingerprintsChanged, failed }
+
+    // Separate, so that closing one message can't swallow the other.
+    public func dismissRestoredSettings() { restoredSettings = [] }
+    public func dismissTouchIDNotice() { touchIDNotRestored = nil }
 
     /// Runs `operation` and returns its result, or nil if the vault was locked
     /// meanwhile, so a slow reveal can't show a secret after the lock.
@@ -76,8 +139,9 @@ public final class AccountController {
     /// on-disk vault failed. Cleared on a successful (re)open.
     public private(set) var bootstrapError: String?
 
-    /// Guards the biometric auto-prompt against re-entrancy.
-    private var biometricPromptInFlight = false
+    /// While the Touch ID dialog is up. Its window takes the keyboard from ours, and
+    /// there must not be a second one.
+    public private(set) var biometricPromptInFlight = false
     /// The system biometric dialog re-activates the app when it's dismissed
     /// (Cancel / Use Password…), which would re-fire the activation hook and
     /// re-prompt in an endless loop — trapping the user before they can reach the
@@ -91,6 +155,8 @@ public final class AccountController {
     private let appGroupIdentifier: String?
     private let previewDirectory: URL
     private let remoteAccountLookup: RemoteAccountLookup
+    private let biometrics: TouchIDUnlock
+    private let secureSettings: SecureSettings?
 
     public typealias RemoteAccountLookup = @MainActor () async throws -> AccountCrypto.AccountKeyRecord?
 
@@ -105,7 +171,9 @@ public final class AccountController {
         pasteboard: any PasteboardService,
         appGroupIdentifier: String? = nil,
         previewDirectory: URL = AccountController.previewTempDirectory,
-        remoteAccountLookup: @escaping RemoteAccountLookup = { try await SyncController.fetchRemoteAccount() }
+        remoteAccountLookup: @escaping RemoteAccountLookup = { try await SyncController.fetchRemoteAccount() },
+        biometrics: TouchIDUnlock = BiometricUnlock.shared,
+        secureSettings: SecureSettings? = nil
     ) {
         self.sync = sync
         self.autoLock = autoLock
@@ -113,26 +181,33 @@ public final class AccountController {
         self.appGroupIdentifier = appGroupIdentifier
         self.previewDirectory = previewDirectory
         self.remoteAccountLookup = remoteAccountLookup
+        self.biometrics = biometrics
+        self.secureSettings = secureSettings
+        secureSettings?.onRestored = { [weak self] in self?.noteRestored($0) }
+        sync.afterSync = { [weak self] in
+            self?.removeDroppedAttachments()
+            Task { await self?.refreshAccount() }
+        }
     }
 
     /// One-time setup: open the vault and wire auto-lock. The app shell does the
     /// rest of its platform bootstrap (activation observer, helper controllers).
     public func boot() async {
         await openVaultAndRoute()
-        autoLock.onShouldLock = { [weak self] in self?.lock() }
+        autoLock.onShouldLock = { [weak self] in self?.lock(reason: self?.autoLock.lockReason) }
     }
 
     /// Auto-prompts biometrics when the app activates while locked. Guarded so the
     /// system prompt can't re-enter and so a manual lock (no activation) is silent.
     public func promptBiometricIfAppropriate() {
+        pauseTouchIDIfDue()
+        if phase == .unlocked, biometrics.isPaused { // the lid may be open now
+            Task { if let key = await keyStore.masterKey { resumeTouchID(key, afterPassword: false) } }
+        }
         guard phase == .locked, biometricUnlockAllowed,
               !biometricPromptInFlight, !biometricAutoPrompted else { return }
-        biometricPromptInFlight = true
         biometricAutoPrompted = true
-        Task {
-            _ = await unlockWithTouchID()
-            biometricPromptInFlight = false
-        }
+        Task { await unlockWithTouchID() }
     }
 
     /// Opens the on-disk vault and routes to the right phase. A *recoverable* error
@@ -150,15 +225,18 @@ public final class AccountController {
             itemRepository = ItemRepository(database: db, keyStore: keyStore)
             attachmentStore = try? AttachmentStore(database: db, keyStore: keyStore)
             editorDrafts.attach(DraftStore(database: db, keyStore: keyStore))
-            try? await itemRepository?.purgeTrash()
             if let existing = try await vaultRepository?.account() {
                 account = existing
                 needsSecretKeyEntry = KeychainStore.loadSecretKey(accountID: existing.id) == nil
                 bootstrapError = nil
                 biometricAutoPrompted = false
                 phase = .locked
+                pauseTouchIDWhenDue()
+                try? await attachmentStore?.collectGarbage()
                 // Sync moves only ciphertext, so it can run while locked.
                 await sync.start(database: db)
+                // Otherwise sync does it, once it knows what other devices restored.
+                if sync.status == .disabled { try? await itemRepository?.purgeTrash() }
             } else if try await vaultRepository?.hasItems() == true {
                 // Account row missing but items remain — a partially-corrupted
                 // vault. Route to the error screen (restore / erase), NEVER to
@@ -199,6 +277,30 @@ public final class AccountController {
         await openVaultAndRoute()
     }
 
+    /// Signs out: removes the vault, the Secret Key and Touch ID from this device and
+    /// returns to onboarding. What is in iCloud stays. Changes that haven't been sent
+    /// are lost (`hasUnsentChanges`), and coming back takes the password and the
+    /// Secret Key, so the UI must confirm both first.
+    public func signOut() async {
+        guard phase == .unlocked, let accountID = account?.id else { return }
+        lock() // sheds every secret held outside the key store
+        await waitForKeyRemoval()
+        await eraseVaultAndRestartOnboarding()
+        // If the files couldn't be removed the vault is still here, and needs its key.
+        guard phase == .onboarding else { return }
+        biometrics.disable()
+        secureSettings?.forget(accountID: accountID)
+        KeychainStore.deleteSecretKey(accountID: accountID)
+        UserDefaults.standard.removeObject(forKey: SettingsKeys.lastPasswordUnlock)
+    }
+
+    /// Whether this device has something iCloud doesn't have yet (always true when it
+    /// has never synced).
+    public func hasUnsentChanges() async -> Bool {
+        guard let database else { return false }
+        return (try? await database.hasUnsentChanges()) ?? true
+    }
+
     /// Re-attempts opening the vault after a `.databaseError`. The app shell may
     /// follow this with a biometric prompt if it became active.
     public func retryOpeningVault() async {
@@ -217,6 +319,12 @@ public final class AccountController {
         /// This iCloud account already holds a Passwards account. A second one
         /// can't sync, so the UI should steer the user to signing in instead.
         case accountExistsInICloud
+    }
+
+    /// The Passwards account in iCloud, for signing in on a new device. nil when there
+    /// is none; throws when iCloud couldn't be asked (see `UnlockMessage.setupFailure`).
+    public func findCloudAccount() async throws -> AccountCrypto.AccountKeyRecord? {
+        try await remoteAccountLookup()
     }
 
     /// Whether iCloud already holds a Passwards account. False when iCloud can't be
@@ -245,11 +353,16 @@ public final class AccountController {
         let new = try await Task.detached(priority: .userInitiated) {
             try AccountCrypto.createAccount(email: email, password: password)
         }.value
+        // The Keychain outlives an erased or removed vault, and Touch ID set up for
+        // that one would unlock this one with the wrong key.
+        biometrics.disable()
         try KeychainStore.saveSecretKey(new.secretKey, accountID: new.record.accountID)
         try await vaultRepository.createInitialAccount(new.record)
-        await setMasterKey(new.masterKey)
+        await setMasterKey(new.masterKey, accountID: new.record.accountID)
         try await vaultRepository.createVault(attributes: VaultAttributes(name: "Personal", symbolName: "person.fill", colorToken: "blue"))
         account = try await vaultRepository.account()
+        // The password was just typed twice, so Touch ID may be used from here on.
+        UserDefaults.standard.set(Date(), forKey: SettingsKeys.lastPasswordUnlock)
         return OnboardingResult(secretKey: new.secretKey, email: email)
     }
 
@@ -279,10 +392,11 @@ public final class AccountController {
         } catch {
             throw UnlockError.wrongCredentials
         }
+        biometrics.disable() // may be left from a previous vault, as in `createAccount`
         try KeychainStore.saveSecretKey(secretKey, accountID: remote.accountID)
         try await vaultRepository?.saveAccount(remote)
         account = try await vaultRepository?.account()
-        await setMasterKey(masterKey.key)
+        await setMasterKey(masterKey.key, accountID: remote.accountID)
         UserDefaults.standard.set(Date(), forKey: SettingsKeys.lastPasswordUnlock)
         enterUnlocked()
         await sync.start(database: database)
@@ -292,7 +406,17 @@ public final class AccountController {
 
     func enterUnlocked() {
         phase = .unlocked
+        lockReason = nil
+        biometricProblem = nil
         autoLock.start()
+        removeDroppedAttachments()
+    }
+
+    /// Deletes files no item needs any more. That takes reading the items, so it runs
+    /// after each unlock and sync; a lock meanwhile just stops it.
+    private func removeDroppedAttachments() {
+        guard phase == .unlocked, let attachmentStore else { return }
+        Task { if (try? await attachmentStore.removeDropped()) == true { sync.kick() } }
     }
 
     /// The last lock's removal of the keys, which first writes the open draft.
@@ -302,9 +426,85 @@ public final class AccountController {
     public func waitForKeyRemoval() async { await keyRemoval?.value }
 
     /// Waits for a lock in progress, which would otherwise drop the new key.
-    private func setMasterKey(_ key: SymmetricKey) async {
+    private func setMasterKey(_ key: SymmetricKey, accountID: String) async {
         await waitForKeyRemoval()
+        let settingsSigned = await settingsWereSigned()
         await keyStore.setMasterKey(key)
+        startSettingsProtection(key, accountID: accountID, signedBefore: settingsSigned)
+    }
+
+    // MARK: Protected settings
+
+    /// Kept with the vault, so that removing the signed copy doesn't pass for a first use.
+    private static let settingsSignedKey = "settingsSigned"
+
+    private func settingsWereSigned() async -> Bool {
+        guard secureSettings != nil, let database else { return false }
+        return ((try? await database.syncMetaValue(key: Self.settingsSignedKey)) ?? nil) != nil
+    }
+
+    private func restoreChangedSettings(_ masterKey: SymmetricKey, accountID: String, signedBefore: Bool) {
+        guard let changed = secureSettings?.restoreChanged(masterKey: masterKey, accountID: accountID, signedBefore: signedBefore),
+              !changed.isEmpty else { return }
+        noteRestored(changed)
+    }
+
+    private func noteRestored(_ changed: [String]) {
+        restoredSettings += changed.filter { !restoredSettings.contains($0) }
+        onSettingsRestored?()
+    }
+
+    private func startSettingsProtection(_ masterKey: SymmetricKey, accountID: String, signedBefore: Bool) {
+        guard let secureSettings else { return }
+        restoreChangedSettings(masterKey, accountID: accountID, signedBefore: signedBefore)
+        guard secureSettings.begin(masterKey: masterKey, accountID: accountID), !signedBefore, let database else { return }
+        Task { try? await database.setSyncMetaValue(Data([1]), key: Self.settingsSignedKey) }
+    }
+
+    // MARK: Touch ID while the password is due
+
+    /// Once the password is due, the key that Touch ID opens the vault with is taken
+    /// off this Mac until the password has been typed. Not on iOS: the app and its
+    /// AutoFill extension share that key but each count their own time.
+    func pauseTouchIDIfDue() {
+        guard secureSettings != nil, phase == .locked, !biometricPromptInFlight, isPasswordDue else { return }
+        biometrics.pause()
+    }
+
+    /// Repeats that when the time is up while the vault stays locked.
+    @ObservationIgnored private var pauseTimer: Task<Void, Never>?
+    private func pauseTouchIDWhenDue() {
+        pauseTouchIDIfDue()
+        pauseTimer?.cancel()
+        guard secureSettings != nil, let last = Self.lastPasswordUnlock, Self.passwordPeriodHours > 0, !isPasswordDue else { return }
+        let remaining = Double(Self.passwordPeriodHours) * 3600 - Date().timeIntervalSince(last)
+        pauseTimer = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(remaining + 1), clock: .continuous)) != nil else { return }
+            self?.pauseTouchIDIfDue()
+        }
+    }
+
+    /// After a password unlock, and again whenever the app comes to the front. Only the
+    /// first says that it failed, or the message would come back with every activation.
+    func resumeTouchID(_ masterKey: SymmetricKey, afterPassword: Bool = true) {
+        switch biometrics.resume(masterKey: masterKey) {
+        case .fingerprintsChanged: touchIDNotRestored = .fingerprintsChanged
+        case .failed: if afterPassword { touchIDNotRestored = .failed }
+        case .resumed: touchIDNotRestored = nil
+        case .notPaused, .later: break
+        }
+    }
+
+    /// Turns Touch ID on, if the vault is still unlocked. Throws when that fails.
+    public func enableTouchID() async throws {
+        guard let key = await keyStore.masterKey, phase != .locked else { throw UnlockError.wrongCredentials }
+        try biometrics.enroll(masterKey: key)
+    }
+
+    /// Takes over a password or recovery code that sync brought from another device.
+    func refreshAccount() async {
+        guard let stored = try? await vaultRepository?.account(), stored.id == account?.id, stored != account else { return }
+        account = stored
     }
 
     public enum UnlockError: Error {
@@ -317,6 +517,7 @@ public final class AccountController {
     }
 
     public func unlock(password: String, typedSecretKey: String? = nil) async throws {
+        await refreshAccount()
         guard let account else { throw UnlockError.wrongCredentials }
         let secretKey: SecretKey
         if let typed = typedSecretKey, !typed.isEmpty {
@@ -346,9 +547,10 @@ public final class AccountController {
             try? KeychainStore.saveSecretKey(secretKey, accountID: account.id)
             needsSecretKeyEntry = false
         }
-        await setMasterKey(masterKey.key)
+        await setMasterKey(masterKey.key, accountID: account.id)
         UserDefaults.standard.set(Date(), forKey: SettingsKeys.lastPasswordUnlock)
         enterUnlocked()
+        resumeTouchID(masterKey.key)
     }
 
     public enum PasswordChangeError: Error {
@@ -360,6 +562,7 @@ public final class AccountController {
     /// derivation, then re-wraps the (unchanged) master key under the new AUK.
     /// Biometric unlock stays valid because the master key itself doesn't change.
     public func changeAccountPassword(current: String, new: String) async throws {
+        await refreshAccount()
         guard let account, let vaultRepository else { throw PasswordChangeError.notUnlocked }
         guard let masterKey = await keyStore.masterKey else { throw PasswordChangeError.notUnlocked }
         guard let secretKey = KeychainStore.loadSecretKey(accountID: account.id) else {
@@ -380,7 +583,7 @@ public final class AccountController {
             )
         }.value
 
-        try await vaultRepository.saveAccount(newRecord, locallyChanged: true)
+        try await vaultRepository.savePassword(newRecord)
         self.account = try await vaultRepository.account()
         UserDefaults.standard.set(Date(), forKey: SettingsKeys.lastPasswordUnlock)
         // Push the re-wrapped account record to iCloud (if sync is active).
@@ -390,6 +593,7 @@ public final class AccountController {
     /// Verifies the account password by a full key derivation. No state change —
     /// used to gate revealing the Secret Key / re-saving the Emergency Kit.
     public func verifyAccountPassword(_ password: String) async -> Bool {
+        await refreshAccount()
         guard let account, let secretKey = KeychainStore.loadSecretKey(accountID: account.id) else { return false }
         let record = account.keyRecord
         return await Task.detached(priority: .userInitiated) {
@@ -415,7 +619,25 @@ public final class AccountController {
     /// Escrows the master key + Secret Key sealed under the new code (synced via
     /// iCloud), and returns the code to display once.
     public func createRecoveryCode(currentPassword: String) async throws -> RecoveryCode {
-        guard let account, let vaultRepository else { throw RecoveryError.notUnlocked }
+        let new = try await prepareRecoveryCode(currentPassword: currentPassword)
+        try await activateRecoveryCode(new)
+        return new.code
+    }
+
+    /// A recovery code that isn't active yet. Holds a secret: drop it on lock.
+    public struct NewRecoveryCode: Sendable {
+        public let code: RecoveryCode
+        let recoveryBlob: Data
+        let encRecoveryCode: Data
+        let accountID: String
+        let session: Int
+    }
+
+    /// Makes a new code without activating it, so that the user can first prove they
+    /// wrote it down. Until `activateRecoveryCode`, an existing code stays valid.
+    public func prepareRecoveryCode(currentPassword: String) async throws -> NewRecoveryCode {
+        await refreshAccount()
+        guard let account else { throw RecoveryError.notUnlocked }
         guard let masterKey = await keyStore.masterKey else { throw RecoveryError.notUnlocked }
         guard let secretKey = KeychainStore.loadSecretKey(accountID: account.id) else {
             throw UnlockError.missingSecretKey
@@ -427,18 +649,28 @@ public final class AccountController {
         let result = try await Task.detached(priority: .userInitiated) {
             try AccountCrypto.enableRecovery(masterKey: masterKeyBox.key, secretKey: secretKey, accountID: accountID)
         }.value
-        // Locked meanwhile: the new code can't be shown, so keep the old one valid.
         guard lockCount == session else { throw RecoveryError.notUnlocked }
+        return NewRecoveryCode(
+            code: result.code, recoveryBlob: result.recoveryBlob, encRecoveryCode: result.encRecoveryCode,
+            accountID: accountID, session: session)
+    }
+
+    /// Makes `new` the valid code, replacing any earlier one.
+    public func activateRecoveryCode(_ new: NewRecoveryCode) async throws {
+        // Locked meanwhile: the new code is no longer shown, so keep the old one valid.
+        guard let vaultRepository, lockCount == new.session, account?.id == new.accountID else {
+            throw RecoveryError.notUnlocked
+        }
         try await vaultRepository.setRecoveryFields(
-            recoveryBlob: result.recoveryBlob, encRecoveryCode: result.encRecoveryCode, accountID: accountID
+            recoveryBlob: new.recoveryBlob, encRecoveryCode: new.encRecoveryCode, accountID: new.accountID
         )
         self.account = try await vaultRepository.account()
         sync.kick()
-        return result.code
     }
 
     /// Decrypts the stored recovery code for re-viewing while unlocked.
     public func revealRecoveryCode() async -> String? {
+        await refreshAccount()
         guard let account, account.recoveryEnabled, let enc = account.encRecoveryCode else { return nil }
         guard let masterKey = await keyStore.masterKey else { return nil }
         let accountID = account.id
@@ -469,11 +701,13 @@ public final class AccountController {
     public func recoverWithCode(_ codeString: String, newPassword: String) async throws {
         guard let code = RecoveryCode(parsing: codeString) else { throw RecoveryError.invalidCode }
         guard let vaultRepository else { throw RecoveryError.notUnlocked }
+        await refreshAccount()
 
+        let localAccountID = account?.id
         let record: AccountCrypto.AccountKeyRecord
         if let local = account {
             record = local.keyRecord
-        } else if let remote = try await SyncController.fetchRemoteAccount() {
+        } else if let remote = try await remoteAccountLookup() {
             record = remote
         } else {
             throw RecoveryError.noAccountFound
@@ -504,14 +738,29 @@ public final class AccountController {
             )
         }.value
 
-        try await vaultRepository.saveAccount(newRecord, locallyChanged: true)
+        if localAccountID == nil {
+            try await vaultRepository.saveAccount(newRecord, locallyChanged: true)
+        } else {
+            try await vaultRepository.savePassword(newRecord)
+        }
+        if Self.touchIDIsStale(localAccountID: localAccountID, recoveredAccountID: accountID) {
+            biometrics.disable()
+        }
         self.account = try await vaultRepository.account()
-        await setMasterKey(masterBox.key)
+        await setMasterKey(masterBox.key, accountID: accountID)
         needsSecretKeyEntry = false
         UserDefaults.standard.set(Date(), forKey: SettingsKeys.lastPasswordUnlock)
         enterUnlocked()
+        resumeTouchID(masterBox.key)
         await sync.start(database: database)
         sync.kick()
+    }
+
+    /// Whether Touch ID may still be set up for another vault: it outlives an erased
+    /// one, and would unlock this one with the wrong key. An account that was already
+    /// on this device keeps its master key through a recovery, so Touch ID stays valid.
+    static func touchIDIsStale(localAccountID: String?, recoveredAccountID: String) -> Bool {
+        localAccountID != recoveredAccountID
     }
 
     // MARK: Encrypted backup
@@ -528,17 +777,28 @@ public final class AccountController {
     /// with a recovery code — the way to make a backup that disabling/rotating a
     /// code actually covers.
     public func makeBackupData(includeRecovery: Bool = true) async throws -> Data {
+        try await makeBackup(includeRecovery: includeRecovery).data
+    }
+
+    /// Also returns the titles of the items with an attached file that isn't in the
+    /// backup because it couldn't be read here, one per file.
+    public func makeBackup(includeRecovery: Bool = true) async throws -> (data: Data, missingFiles: [String]) {
         guard let database, let attachmentStore else { throw BackupRestoreError.notUnlocked }
         guard let masterKey = await keyStore.masterKey else { throw BackupRestoreError.notUnlocked }
         let store = BackupStore(database: database, attachmentsDirectory: attachmentStore.directory)
         let collected = try await store.collect()
+        var missing: [String] = []
+        for file in collected.missingFiles {
+            missing.append((try? await itemRepository?.item(id: file.itemId))?.overview.title ?? "Untitled")
+        }
         let box = SymmetricKeyBox(key: masterKey)
-        return try await Task.detached(priority: .userInitiated) {
+        let data = try await Task.detached(priority: .userInitiated) {
             try BackupArchive.encode(
                 account: collected.account, contents: collected.contents,
                 masterKey: box.key, createdAt: Date(), includeRecovery: includeRecovery
             )
         }.value
+        return (data, missing)
     }
 
     /// Restores a backup using the account password + Secret Key. Replaces the
@@ -546,7 +806,8 @@ public final class AccountController {
     public func restoreBackup(fileData: Data, password: String, typedSecretKey: String) async throws {
         let session = lockCount
         guard let secretKey = SecretKey(parsing: typedSecretKey) else { throw BackupRestoreError.wrongCredentials }
-        let file = try BackupArchive.decode(fileData) // throws on corrupt/unsupported
+        // Off the main actor, like the other heavy steps: a backup can hold large files.
+        let file = try await Task.detached(priority: .userInitiated) { try BackupArchive.decode(fileData) }.value
         let header = file.account.keyRecord
         let masterBox: SymmetricKeyBox
         do {
@@ -556,7 +817,9 @@ public final class AccountController {
         } catch {
             throw BackupRestoreError.wrongCredentials
         }
-        let contents = try BackupArchive.openContents(file, masterKey: masterBox.key)
+        let contents = try await Task.detached(priority: .userInitiated) {
+            try BackupArchive.openContents(file, masterKey: masterBox.key)
+        }.value
         try await applyRestore(accountToStore: file.account, contents: contents, masterKey: masterBox.key, secretKey: secretKey, session: session)
     }
 
@@ -565,7 +828,7 @@ public final class AccountController {
     public func restoreBackup(fileData: Data, recoveryCode: String, newPassword: String) async throws {
         let session = lockCount
         guard let code = RecoveryCode(parsing: recoveryCode) else { throw BackupRestoreError.wrongCredentials }
-        let file = try BackupArchive.decode(fileData)
+        let file = try await Task.detached(priority: .userInitiated) { try BackupArchive.decode(fileData) }.value
         let header = file.account.keyRecord
         guard header.recoveryEnabled, let recoveryBlob = header.recoveryBlob else {
             throw BackupRestoreError.wrongCredentials
@@ -579,7 +842,9 @@ public final class AccountController {
         } catch {
             throw BackupRestoreError.wrongCredentials
         }
-        let contents = try BackupArchive.openContents(file, masterKey: recovered.master.key)
+        let contents = try await Task.detached(priority: .userInitiated) {
+            try BackupArchive.openContents(file, masterKey: recovered.master.key)
+        }.value
         // Re-wrap the master key under the new password so normal unlock works after.
         let newKeyRecord = try await Task.detached(priority: .userInitiated) {
             try AccountCrypto.changePassword(
@@ -607,19 +872,25 @@ public final class AccountController {
         // re-persist the stale token across the destructive restore; the trailing
         // `start()` then recreates the engine for a full fetch+reconcile.
         await sync.stop()
-        await editorDrafts.clear() // it belongs to the vault being replaced
         let store = BackupStore(database: database, attachmentsDirectory: attachmentStore.directory)
-        try await store.restore(account: accountToStore, contents: contents)
+        do {
+            try await store.restore(account: accountToStore, contents: contents)
+        } catch {
+            await sync.start(database: database) // the vault is as it was
+            throw error
+        }
+        await editorDrafts.clear() // one from the replaced vault, if it was written meanwhile
         // Restore wiped the sync state; without this mark the first sync would
         // replace the password just chosen with the server's older one.
         if passwordChanged { try await database.markAccountLocallyChanged() }
         try KeychainStore.saveSecretKey(secretKey, accountID: accountToStore.id)
         // Biometrics' per-device Secure-Enclave wrap may no longer match the
         // restored master key, so reset it; the user can re-enroll while unlocked.
-        BiometricUnlock.disable()
+        biometrics.disable()
         account = try await vaultRepository.account()
         needsSecretKeyEntry = false
         if await openRestoredVault(masterKey: masterKey, session: session) {
+            startSettingsProtection(masterKey, accountID: accountToStore.id, signedBefore: false)
             UserDefaults.standard.set(Date(), forKey: SettingsKeys.lastPasswordUnlock)
         }
         await sync.start(database: database)
@@ -647,46 +918,83 @@ public final class AccountController {
         return true
     }
 
+    @discardableResult
     public func unlockWithTouchID() async -> Bool {
-        guard biometricUnlockAllowed else { return false }
+        guard phase == .locked, biometricUnlockAllowed, !biometricPromptInFlight else { return false }
+        biometricPromptInFlight = true
+        defer { biometricPromptInFlight = false }
         // Showing the system dialog (whether from the manual biometric button or
         // the auto-prompt) re-activates the app when it's dismissed, which fires
         // the activation hook. Mark the session as prompted up front so that
         // dismissal can't trigger a second auto-prompt (the "Cancel twice" bug).
         biometricAutoPrompted = true
+        biometricProblem = nil
         let accountID = account?.id
-        let result = await BiometricUnlock.unlock()
+        let result = await biometrics.unlock()
         switch result {
         case .success(let masterKey):
-            guard account?.id == accountID else { return false } // vault replaced meanwhile
-            await setMasterKey(masterKey)
+            // The vault may have been replaced, or opened with the password, meanwhile.
+            guard let accountID, account?.id == accountID, phase == .locked else { return phase == .unlocked }
+            // The date of the last password unlock may be one of the changed settings.
+            restoreChangedSettings(masterKey, accountID: accountID, signedBefore: await settingsWereSigned())
+            guard phase == .locked else { return phase == .unlocked }
+            if isPasswordDue {
+                if secureSettings != nil { biometrics.pause() } // never on iOS, see `pauseTouchIDIfDue`
+                return false
+            }
+            await setMasterKey(masterKey, accountID: accountID)
             enterUnlocked()
             return true
         case .invalidated:
-            BiometricUnlock.disable()
-            return false
-        case .userCancelled, .unavailable:
-            return false
+            biometrics.disable()
+            biometricProblem = .fingerprintsChanged
+        case .notRecognized:
+            biometricProblem = .notRecognized
+        case .lockedOut:
+            biometricProblem = .lockedOut
+        case .unavailable:
+            biometricProblem = .unavailable
+        case .userCancelled:
+            break
         }
+        return false
     }
 
     /// Biometric unlock is disabled once "require password after N hours" elapses.
     public var biometricUnlockAllowed: Bool {
-        guard BiometricUnlock.isAvailable && BiometricUnlock.isEnrolled else { return false }
-        let hours = UserDefaults.standard.object(forKey: SettingsKeys.requirePasswordAfterHours) as? Int ?? 72
-        guard hours > 0 else { return true }
-        let last = UserDefaults.standard.object(forKey: SettingsKeys.lastPasswordUnlock) as? Date ?? .distantPast
-        return Date().timeIntervalSince(last) < Double(hours) * 3600
+        biometrics.isAvailable && biometrics.isEnrolled && !isPasswordDue
+    }
+
+    private static var passwordPeriodHours: Int {
+        UserDefaults.standard.object(forKey: SettingsKeys.requirePasswordAfterHours) as? Int ?? 72
+    }
+    private static var lastPasswordUnlock: Date? {
+        UserDefaults.standard.object(forKey: SettingsKeys.lastPasswordUnlock) as? Date
+    }
+
+    /// Whether the account password has to be typed again before Touch ID works. The
+    /// lock screen explains it if Touch ID is set up.
+    public var isPasswordDue: Bool {
+        Self.isPasswordDue(lastUnlock: Self.lastPasswordUnlock, hours: Self.passwordPeriodHours, now: Date())
+    }
+
+    /// `hours` 0 means never. A last unlock in the future counts as due: the clock or
+    /// the setting was changed, and would otherwise keep Touch ID valid for good.
+    static func isPasswordDue(lastUnlock: Date?, hours: Int, now: Date) -> Bool {
+        guard hours > 0 else { return false }
+        guard let lastUnlock, lastUnlock <= now else { return true }
+        return now.timeIntervalSince(lastUnlock) >= Double(hours) * 3600
     }
 
     /// `keepingClipboard` is for locking as the app leaves the screen: a password
     /// just copied is about to be pasted elsewhere. The caller clears it later.
-    public func lock(keepingClipboard: Bool = false) {
+    public func lock(keepingClipboard: Bool = false, reason: LockReason? = .manual) {
         // A new account can be locked before onboarding is finished; an empty
         // onboarding screen has nothing to lock.
         let isOnboarding = phase == .onboarding && account != nil
         guard phase == .unlocked || isOnboarding else { return }
         autoLock.stop()
+        secureSettings?.end()
         let previous = keyRemoval
         keyRemoval = Task {
             await previous?.value
@@ -701,7 +1009,10 @@ public final class AccountController {
         onVaultShouldClearSecrets?()
         if !keepingClipboard { pasteboard.clearSecret() }
         biometricAutoPrompted = false
+        lockReason = reason
+        biometricProblem = nil
         phase = .locked
         lockCount += 1
+        pauseTouchIDWhenDue()
     }
 }

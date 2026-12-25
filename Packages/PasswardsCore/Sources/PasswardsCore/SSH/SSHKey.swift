@@ -2,13 +2,12 @@ import Foundation
 import CryptoKit
 import Security
 
-/// A parsed SSH key usable by the agent: it carries the public-key blob and the
-/// private material, and can produce an SSH signature blob for a challenge.
+/// An SSH key: the public-key blob and the private material. It can sign an SSH
+/// challenge and describe itself (`fingerprintSHA256`, `typeDescription`,
+/// `authorizedKeyLine`).
 ///
-/// Supports Ed25519, ECDSA (NIST P-256/384/521) via CryptoKit, and RSA via the
-/// Security framework, parsed from an UNENCRYPTED OpenSSH private key
-/// (`-----BEGIN OPENSSH PRIVATE KEY-----`). Passphrase-encrypted keys are
-/// reported as unsupported rather than mishandled.
+/// Ed25519 and ECDSA (P-256/384/521) use CryptoKit, RSA the Security framework.
+/// Get one from `generate` or `parse` (see SSHKeyFormats.swift).
 public struct SSHKey: Sendable, Equatable {
     public enum Algorithm: String, Sendable {
         case ed25519 = "ssh-ed25519"
@@ -27,7 +26,7 @@ public struct SSHKey: Sendable, Equatable {
     /// The SSH public-key blob (`string keytype` + key fields), exactly as it
     /// appears in an `authorized_keys` line and the agent identities answer.
     public let publicKeyBlob: Data
-    public let comment: String
+    public var comment: String
     let material: Material
 
     // MARK: Public surface
@@ -41,7 +40,25 @@ public struct SSHKey: Sendable, Equatable {
 
     /// `authorized_keys`-style one-liner: "<type> <base64 blob> <comment>".
     public var authorizedKeyLine: String {
-        "\(algorithm.rawValue) \(publicKeyBlob.base64EncodedString()) \(comment)".trimmingCharacters(in: .whitespaces)
+        // A line break in the comment would add a second entry to authorized_keys.
+        "\(algorithm.rawValue) \(publicKeyBlob.base64EncodedString()) \(comment.singleLine)"
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// "Ed25519", "RSA 4096" or "ECDSA P-256".
+    public var typeDescription: String {
+        switch material {
+        case .rsa(let n, _, _, _, _, _):
+            let digits = n.drop { $0 == 0 }
+            return "RSA \(digits.count * 8 - (digits.first?.leadingZeroBitCount ?? 0))"
+        case .raw:
+            return switch algorithm {
+            case .ecdsaP256: "ECDSA P-256"
+            case .ecdsaP384: "ECDSA P-384"
+            case .ecdsaP521: "ECDSA P-521"
+            default: "Ed25519"
+            }
+        }
     }
 
     /// Produces an SSH signature blob (`string sig-format` + `string signature`)
@@ -99,97 +116,95 @@ public struct SSHKey: Sendable, Equatable {
         return writer.data
     }
 
-    // MARK: Parsing
+    // MARK: Making keys
 
-    /// Parses a `-----BEGIN OPENSSH PRIVATE KEY-----` PEM. Throws
-    /// `SSHWireError.encryptedKeyUnsupported` for passphrase-protected keys and
-    /// `.unsupportedKeyType` for RSA / unknown types.
-    public static func parseOpenSSHPrivateKey(_ pem: String) throws -> SSHKey {
-        // Take the base64 between the armor markers and drop ALL whitespace, so
-        // a key whose newlines were stripped (e.g. pasted into a single-line
-        // field) still parses.
-        let begin = "-----BEGIN OPENSSH PRIVATE KEY-----"
-        let end = "-----END OPENSSH PRIVATE KEY-----"
-        guard let beginRange = pem.range(of: begin),
-              let endRange = pem.range(of: end, range: beginRange.upperBound..<pem.endIndex) else {
-            throw SSHWireError.malformedKey
-        }
-        let base64 = pem[beginRange.upperBound..<endRange.lowerBound].filter { !$0.isWhitespace }
-        guard let raw = Data(base64Encoded: String(base64)) else { throw SSHWireError.malformedKey }
+    public enum NewKeyType: Hashable, Sendable {
+        case ed25519
+        /// 2048, 3072 or 4096 bits.
+        case rsa(bits: Int)
+    }
 
-        var reader = SSHWireReader(raw)
-        let magic = "openssh-key-v1\0"
-        guard raw.count >= magic.utf8.count,
-              String(decoding: raw.prefix(magic.utf8.count), as: UTF8.self) == magic else {
-            throw SSHWireError.malformedKey
-        }
-        // Skip the 15-byte magic, then parse the header.
-        reader = SSHWireReader(Data(raw.dropFirst(magic.utf8.count)))
-
-        let cipher = try reader.readStringUTF8()
-        _ = try reader.readString()  // kdfname
-        _ = try reader.readString()  // kdfoptions
-        guard cipher == "none" else { throw SSHWireError.encryptedKeyUnsupported }
-
-        let keyCount = try reader.readUInt32()
-        guard keyCount == 1 else { throw SSHWireError.malformedKey }
-
-        let publicKeyBlob = try reader.readString()
-        let privateSection = try reader.readString()
-
-        var priv = SSHWireReader(privateSection)
-        let check1 = try priv.readUInt32()
-        let check2 = try priv.readUInt32()
-        guard check1 == check2 else { throw SSHWireError.malformedKey }  // wrong passphrase / corrupt
-
-        let keyType = try priv.readStringUTF8()
-        switch keyType {
-        case "ssh-ed25519":
-            _ = try priv.readString()                // public key (32 bytes)
-            let privateBlob = try priv.readString()  // 64 bytes: seed || public
-            guard privateBlob.count == 64 else { throw SSHWireError.malformedKey }
-            let comment = try priv.readStringUTF8()
-            return SSHKey(algorithm: .ed25519, publicKeyBlob: publicKeyBlob,
-                          comment: comment, material: .raw(Data(privateBlob.prefix(32))))
-
-        case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
-            _ = try priv.readString()                // curve name
-            _ = try priv.readString()                // public point Q
-            let scalar = try priv.readString()       // mpint private d (may have leading 0x00)
-            let comment = try priv.readStringUTF8()
-            let algorithm = Algorithm(rawValue: keyType)!
-            let width = Self.scalarWidth(for: algorithm)
-            // Left-pad / trim the mpint to the fixed field width CryptoKit wants.
-            var d = Data(scalar.drop { $0 == 0 })
-            guard d.count <= width else { throw SSHWireError.malformedKey }
-            if d.count < width { d = Data(repeating: 0, count: width - d.count) + d }
-            return SSHKey(algorithm: algorithm, publicKeyBlob: publicKeyBlob,
-                          comment: comment, material: .raw(d))
-
-        case "ssh-rsa":
-            // OpenSSH private order: n, e, d, iqmp, p, q.
-            let n = try priv.readString()
-            let e = try priv.readString()
-            let d = try priv.readString()
-            let iqmp = try priv.readString()
-            let p = try priv.readString()
-            let q = try priv.readString()
-            let comment = try priv.readStringUTF8()
-            return SSHKey(algorithm: .rsa, publicKeyBlob: publicKeyBlob, comment: comment,
-                          material: .rsa(n: n, e: e, d: d, p: p, q: q, iqmp: iqmp))
-
-        default:
-            throw SSHWireError.unsupportedKeyType(keyType)
+    /// Makes a new key. RSA takes a moment, so call it off the main actor.
+    public static func generate(_ type: NewKeyType, comment: String = "") throws -> SSHKey {
+        switch type {
+        case .ed25519:
+            return try ed25519(seed: Curve25519.Signing.PrivateKey().rawRepresentation, comment: comment)
+        case .rsa(let bits):
+            precondition([2048, 3072, 4096].contains(bits))
+            var key = try pkcs1(SSHRSA.generate(bits: bits))
+            key.comment = comment
+            return key
         }
     }
 
-    private static func scalarWidth(for algorithm: Algorithm) -> Int {
-        switch algorithm {
-        case .ed25519: 32
-        case .ecdsaP256: 32
-        case .ecdsaP384: 48
-        case .ecdsaP521: 66
-        case .rsa: 0   // not a fixed-width scalar; never reached for RSA
+    // The public half is always computed from the private one, so a file whose two
+    // halves don't belong together can't be imported.
+
+    static func ed25519(seed: Data, comment: String) throws -> SSHKey {
+        let publicKey = try Curve25519.Signing.PrivateKey(rawRepresentation: seed).publicKey.rawRepresentation
+        var blob = SSHWireWriter()
+        blob.writeString(Algorithm.ed25519.rawValue)
+        blob.writeString(publicKey)
+        return SSHKey(algorithm: .ed25519, publicKeyBlob: blob.data, comment: comment, material: .raw(Data(seed)))
+    }
+
+    static func ecdsa(_ algorithm: Algorithm, scalar: Data, comment: String) throws -> SSHKey {
+        let (width, curve) = switch algorithm {
+        case .ecdsaP256: (32, "nistp256")
+        case .ecdsaP384: (48, "nistp384")
+        default: (66, "nistp521")
+        }
+        // An mpint has no fixed width; CryptoKit wants exactly the curve's.
+        let digits = scalar.drop { $0 == 0 }
+        guard digits.count <= width else { throw SSHWireError.malformedKey }
+        let secret = Data(repeating: 0, count: width - digits.count) + digits
+        let point = switch algorithm {
+        case .ecdsaP256: try P256.Signing.PrivateKey(rawRepresentation: secret).publicKey.x963Representation
+        case .ecdsaP384: try P384.Signing.PrivateKey(rawRepresentation: secret).publicKey.x963Representation
+        default: try P521.Signing.PrivateKey(rawRepresentation: secret).publicKey.x963Representation
+        }
+        var blob = SSHWireWriter()
+        blob.writeString(algorithm.rawValue)
+        blob.writeString(curve)
+        blob.writeString(point)
+        return SSHKey(algorithm: algorithm, publicKeyBlob: blob.data, comment: comment, material: .raw(secret))
+    }
+
+    static func rsa(n: Data, e: Data, d: Data, p: Data, q: Data, iqmp: Data, comment: String) throws -> SSHKey {
+        // Signing divides by p-1 and q-1.
+        guard [n, e, d, iqmp].allSatisfy({ $0.contains { $0 != 0 } }), n.count <= 2049,
+              [p, q].allSatisfy({ SSHBigInt.compare([UInt8]($0), [1]) > 0 }) else { throw SSHWireError.malformedKey }
+        _ = try SSHRSA.privateKey(n: n, e: e, d: d, p: p, q: q, iqmp: iqmp) // Security checks the rest
+        var blob = SSHWireWriter()
+        blob.writeString(Algorithm.rsa.rawValue)
+        blob.writeMPInt(e)
+        blob.writeMPInt(n)
+        return SSHKey(algorithm: .rsa, publicKeyBlob: blob.data, comment: comment,
+                      material: .rsa(n: n, e: e, d: d, p: p, q: q, iqmp: iqmp))
+    }
+}
+
+extension ItemDetails {
+    /// Fills an SSH Key item's fields from `key`: the private key in OpenSSH
+    /// format, and the public key, fingerprint and type derived from it.
+    public mutating func setSSHKey(_ key: SSHKey) throws {
+        let values = [
+            ItemField(label: "private key", kind: .sshKey, value: try key.openSSHPrivateKey(), purpose: .password),
+            ItemField(label: "public key", kind: .text, value: key.authorizedKeyLine),
+            ItemField(label: "fingerprint", kind: .text, value: key.fingerprintSHA256),
+            ItemField(label: "key type", kind: .text, value: key.typeDescription),
+        ]
+        if sections.isEmpty { sections = [ItemSection()] }
+        for new in values {
+            func isSame(_ field: ItemField) -> Bool {
+                new.kind == .sshKey ? field.kind == .sshKey : field.label.lowercased() == new.label
+            }
+            if let s = sections.firstIndex(where: { $0.fields.contains(where: isSame) }),
+               let f = sections[s].fields.firstIndex(where: isSame) {
+                sections[s].fields[f].value = new.value
+            } else {
+                sections[0].fields.append(new)
+            }
         }
     }
 }

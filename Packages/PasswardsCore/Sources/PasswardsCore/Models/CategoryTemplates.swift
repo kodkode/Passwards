@@ -69,6 +69,8 @@ public enum CategoryTemplates {
             ]
         case .password:
             return [ItemSection(fields: [
+                // Filling it in makes the item a Login (`ItemSaver`).
+                ItemField(label: "username", kind: .text, purpose: .username),
                 ItemField(label: "password", kind: .concealed, purpose: .password),
                 ItemField(label: "website", kind: .url),
             ])]
