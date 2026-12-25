@@ -121,9 +121,36 @@ public enum PasswordGenerator {
 
     // MARK: PIN
 
+    /// Draws again when chance gives a PIN people commonly choose.
     public static func pin(length: Int = 6) -> String {
         let count = length.clamped(to: 3...12)
-        return String((0..<count).map { _ in SecureRandom.element(of: digits) })
+        while true {
+            let pin = String((0..<count).map { _ in SecureRandom.element(of: digits) })
+            if !isObviousPIN(pin) { return pin }
+        }
+    }
+
+    /// Among the first PINs anyone would try: runs (1234, 9876, 2468), one repeated
+    /// part (1111, 1212, 123123), pairs (1122), mirrored (1221), a line on the
+    /// keypad (2580), or a recent year, alone or at either end of a short date.
+    static func isObviousPIN(_ pin: String) -> Bool {
+        let digits = pin.compactMap(\.wholeNumberValue)
+        guard digits.count == pin.count, digits.count >= 3 else { return true }
+
+        let steps = zip(digits, digits.dropFirst()).map { ($1 - $0 + 10) % 10 }
+        if Set(steps).count == 1 { return true }
+        for part in 1...(digits.count / 2) where digits.count.isMultiple(of: part) {
+            if (part..<digits.count).allSatisfy({ digits[$0] == digits[$0 - part] }) { return true }
+        }
+        if digits.count.isMultiple(of: 2) {
+            if stride(from: 0, to: digits.count, by: 2).allSatisfy({ digits[$0] == digits[$0 + 1] }) { return true }
+            if digits.count <= 6, digits == digits.reversed() { return true }
+        }
+        if ["2580", "0852", "147258", "258369", "147369", "159753", "123654", "321654"].contains(pin) { return true }
+        if [4, 6, 8].contains(digits.count) {
+            return [pin.prefix(4), pin.suffix(4)].contains { (1920...2039).contains(Int($0) ?? 0) }
+        }
+        return false
     }
 }
 

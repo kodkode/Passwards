@@ -28,7 +28,7 @@ public enum RecordCoder {
         guard let accountID = record["accountID"] as? String,
               let email = record["email"] as? String,
               let kdfSalt = record["kdfSalt"] as? Data,
-              let kdfIterations = record["kdfIterations"] as? Int,
+              let kdfIterations = record["kdfIterations"] as? Int, KeyDerivation.allowedIterations.contains(kdfIterations),
               let encMasterKey = record["encMasterKey"] as? Data else { return nil }
         return .init(
             accountID: accountID, email: email, kdfSalt: kdfSalt, kdfIterations: kdfIterations,
@@ -41,11 +41,12 @@ public enum RecordCoder {
 
     // MARK: Vault
 
-    static func record(for vault: VaultRecord, recordID: CKRecord.ID) -> CKRecord {
-        let record = CKRecord(recordType: "Vault", recordID: recordID)
+    static func record(for vault: VaultRecord, recordID: CKRecord.ID, baseRecord: CKRecord? = nil) -> CKRecord {
+        let record = baseRecord ?? CKRecord(recordType: "Vault", recordID: recordID)
         record["encVaultKey"] = vault.encVaultKey
         record["encAttributes"] = vault.encAttributes
         record["createdAt"] = vault.createdAt
+        record["updatedAt"] = vault.updatedAt
         return record
     }
 
@@ -57,8 +58,9 @@ public enum RecordCoder {
             id: id,
             encVaultKey: encVaultKey,
             encAttributes: encAttributes,
-            createdAt: record["createdAt"] as? Date ?? Date(),
-            syncState: "synced"
+            createdAt: StoredDate.checked(record["createdAt"] as? Date) ?? Date(),
+            syncState: "synced",
+            updatedAt: StoredDate.checked(record["updatedAt"] as? Date)
         )
     }
 
@@ -90,9 +92,9 @@ public enum RecordCoder {
             encOverview: encOverview,
             encDetails: encDetails,
             contentVersion: record["contentVersion"] as? Int ?? 1,
-            createdAt: record["createdAt"] as? Date ?? Date(),
-            updatedAt: record["updatedAt"] as? Date ?? Date(),
-            trashedAt: record["trashedAt"] as? Date,
+            createdAt: StoredDate.checked(record["createdAt"] as? Date) ?? Date(),
+            updatedAt: StoredDate.checked(record["updatedAt"] as? Date ?? Date()) ?? Date(timeIntervalSince1970: 0), // an impossible date wins no conflict
+            trashedAt: (record["trashedAt"] as? Date).map { StoredDate.checked($0) ?? Date() },
             syncState: "synced",
             ckSystemFields: nil
         )

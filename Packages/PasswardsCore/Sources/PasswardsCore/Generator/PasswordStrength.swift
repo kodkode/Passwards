@@ -2,7 +2,8 @@ import Foundation
 
 /// Local password strength estimation (zxcvbn-style, simplified):
 /// charset entropy with penalties for dictionary hits, repeats, sequences,
-/// and keyboard runs. Used by the generator meter, onboarding, and Watchtower.
+/// and keyboard runs. Passwords made of words count by word, since that is how
+/// they'd be guessed. Used by the generator meter, onboarding, and Watchtower.
 public enum PasswordStrength {
     public enum Score: Int, Sendable, Comparable, CaseIterable {
         case terrible = 0
@@ -13,13 +14,14 @@ public enum PasswordStrength {
 
         public static func < (lhs: Score, rhs: Score) -> Bool { lhs.rawValue < rhs.rawValue }
 
+        /// The only place the strength words are written; every screen uses these.
         public var label: String {
             switch self {
             case .terrible: "Terrible"
             case .weak: "Weak"
             case .fair: "Fair"
             case .good: "Good"
-            case .excellent: "Excellent"
+            case .excellent: "Fantastic"
             }
         }
     }
@@ -43,7 +45,42 @@ public enum PasswordStrength {
         // Penalties
         bits -= repetitionPenalty(password)
         bits -= sequencePenalty(password)
-        return max(bits, 0)
+        return max(min(bits, wordEntropy(of: password) ?? .infinity), 0)
+    }
+
+    /// Entropy of a password made only of word-list words (or the generator's
+    /// shortened words) with digits or symbols around them; nil for anything else.
+    static func wordEntropy(of password: String) -> Double? {
+        let parts = password.lowercased().split { !$0.isLetter }.map(String.init)
+        guard !parts.isEmpty, !Words.full.isEmpty else { return nil }
+        let bitsPerPart: Double
+        if parts.allSatisfy(Words.full.contains) {
+            bitsPerPart = log2(Double(Wordlist.words.count))
+        } else if parts.allSatisfy(Words.short.contains) {
+            bitsPerPart = Words.shortBits
+        } else {
+            return nil
+        }
+        // Words glued together with the same mark throughout add nothing.
+        let others = password.filter { !$0.isLetter }
+        let symbols = others.contains { !$0.isNumber }
+        let perOther = symbols ? (Set(others).count > 1 ? log2(35.0) : 0) : log2(10.0)
+        return Double(parts.count) * bitsPerPart + Double(others.count) * perOther
+    }
+
+    private enum Words {
+        /// A few list entries contain a hyphen, so their halves count too.
+        static let full = Set(Wordlist.words.flatMap { $0.split(separator: "-").map(String.init) })
+        /// The generator's shortened words: the first 3 or 4 letters.
+        private static let shortCounts = Wordlist.words.reduce(into: [String: Int]()) { counts, word in
+            for length in 3...4 { counts[String(word.prefix(length)), default: 0] += 1 }
+        }
+        static let short = Set(shortCounts.keys)
+        /// Shannon entropy of picking one, since some beginnings are common.
+        static let shortBits: Double = {
+            let total = Double(shortCounts.values.reduce(0, +))
+            return shortCounts.values.reduce(0) { $0 - Double($1) / total * log2(Double($1) / total) }
+        }()
     }
 
     public static func score(_ password: String) -> Score {

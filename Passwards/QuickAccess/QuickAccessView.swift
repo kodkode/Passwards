@@ -1,273 +1,147 @@
-import SwiftUI
-import PasswardsOrchestration
 import PasswardsCore
+import PasswardsOrchestration
+import SwiftUI
 
-/// The Spotlight-style Quick Access content: search row + result rows with
-/// keyboard-driven copy actions.
+/// Search field, rows and a strip of shortcuts, in one flat rounded panel.
 struct QuickAccessView: View {
-    let appState: AppState
-    let dismiss: () -> Void
-
-    @State private var query = ""
-    @State private var selectedIndex = 0
-    @State private var feedback: String?
-    @FocusState private var searchFocused: Bool
-
-    private var store: VaultStore? { appState.vaultStore }
-
-    private var results: [ItemSummary] {
-        guard let store, appState.phase == .unlocked else { return [] }
-        let active = store.summaries.filter { $0.trashedAt == nil && !$0.overview.isArchived }
-        let ranked: [ItemSummary]
-        if query.isEmpty {
-            ranked = active.sorted {
-                ($0.overview.isFavorite ? 0 : 1, $1.updatedAt) < ($1.overview.isFavorite ? 0 : 1, $0.updatedAt)
-            }
-        } else {
-            let q = query.lowercased()
-            ranked = active.filter {
-                $0.overview.title.lowercased().contains(q)
-                || $0.overview.subtitle.lowercased().contains(q)
-                || $0.overview.urls.contains { $0.lowercased().contains(q) }
-            }.sorted {
-                let l0 = $0.overview.title.lowercased().hasPrefix(q) ? 0 : 1
-                let l1 = $1.overview.title.lowercased().hasPrefix(q) ? 0 : 1
-                return (l0, $0.overview.title) < (l1, $1.overview.title)
-            }
-        }
-        return Array(ranked.prefix(8))
-    }
+    let model: QuickAccessModel
+    @Environment(\.interface) private var interface
 
     var body: some View {
         VStack(spacing: 0) {
-            searchRow
-            Divider().opacity(0.4)
-            if appState.phase != .unlocked {
-                lockedState
-            } else if results.isEmpty {
-                Text(query.isEmpty ? "No items yet" : "No results for “\(query)”")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 120)
+            if model.store != nil, !model.isLoading {
+                QuickAccessField(model: model).padding(interface(10))
+                switch model.page {
+                case .results: QuickAccessResults(model: model)
+                case .actions: QuickAccessActions(model: model)
+                case .largeType(let label, let value): QuickAccessLargeType(label: label, value: value, back: model.back)
+                }
+                QuickAccessFooter(model: model)
             } else {
-                resultsList
-            }
-            if let feedback {
-                Divider().opacity(0.4)
-                Text(feedback)
-                    .font(.caption)
-                    .foregroundStyle(.green)
-                    .padding(6)
-            } else if appState.phase == .unlocked && !results.isEmpty {
-                Divider().opacity(0.4)
-                hintsRow
+                QuickAccessLocked(model: model)
             }
         }
-        .frame(width: 620)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(.white.opacity(0.1))
-        }
-        .environment(\.colorScheme, .dark)
-        .onAppear {
-            query = ""
-            selectedIndex = 0
-            searchFocused = true
-        }
-        .onKeyPress(.downArrow) {
-            selectedIndex = min(selectedIndex + 1, results.count - 1)
-            return .handled
-        }
-        .onKeyPress(.upArrow) {
-            selectedIndex = max(selectedIndex - 1, 0)
-            return .handled
-        }
-        .onKeyPress(.return) {
-            copyPrimary()
-            return .handled
-        }
-        .onKeyPress(.escape) {
-            dismiss()
-            return .handled
-        }
-        .onKeyPress(characters: ["c"], phases: .down) { press in
-            guard press.modifiers.contains(.command) else { return .ignored }
-            if press.modifiers.contains(.option) {
-                copyOTP()
-            } else if press.modifiers.contains(.shift) {
-                copyField(.password, label: "Password copied")
-            } else {
-                copyField(.username, label: "Username copied")
-            }
-            return .handled
-        }
-        .onKeyPress(characters: ["o"], phases: .down) { press in
-            guard press.modifiers.contains(.command) && press.modifiers.contains(.shift) else { return .ignored }
-            openInApp()
-            return .handled
-        }
+        .frame(width: interface(550))
+        .background(Theme.detailBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 11))
+        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(Theme.bannerBorder, lineWidth: 1) }
+        .tint(Theme.accent)
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Quick Access")
     }
+}
 
-    private var searchRow: some View {
-        HStack(spacing: 10) {
-            AppIconImage(size: 26)
-            TextField("Search Passwards…", text: $query)
+private struct QuickAccessField: View {
+    @Bindable var model: QuickAccessModel
+    @FocusState private var isFocused: Bool
+    @Environment(\.interface) private var interface
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass")
+                .font(interface.font(16, .semibold))
+                .foregroundStyle(Theme.accent)
+                .accessibilityHidden(true)
+            TextField("Search Quick Access", text: $model.text, prompt: .hint("Search Passwards"))
+                .labelsHidden()
                 .textFieldStyle(.plain)
-                .font(.title3)
-                .focused($searchFocused)
-                .onChange(of: query) { selectedIndex = 0 }
+                .font(interface.font(17))
+                .focused($isFocused)
+            if !model.text.isEmpty {
+                Button {
+                    model.text = ""
+                    isFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill").font(interface.font(14)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear")
+                .accessibilityLabel("Clear Quick Access Search")
+            }
+            if let store = model.store, !store.collections.isEmpty { QuickAccessScope(model: model, store: store) }
         }
-        .padding(14)
+        .padding(.horizontal, 11)
+        .frame(height: interface(41))
+        .background(Theme.searchField, in: RoundedRectangle(cornerRadius: 7))
+        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.searchFieldBorder, lineWidth: 1) }
+        .overlay { if isFocused { FocusRing(cornerRadius: 7) } }
+        .onAppear { isFocused = true }
+        .onChange(of: model.focusRequests) { isFocused = true }
+    }
+}
+
+/// Which vaults are searched: all, or one collection.
+struct QuickAccessScope: View {
+    let model: QuickAccessModel
+    let store: VaultStore
+    @Environment(\.interface) private var interface
+
+    var body: some View {
+        let active = store.activeCollection
+        Menu {
+            choice("All Vaults", nil)
+            ForEach(store.collections) { choice($0.name, $0.id) }
+        } label: {
+            HStack(spacing: 6) {
+                if let active {
+                    CollectionIcon(vaults: store.vaults(in: active), size: interface(20))
+                    Text(active.name).font(interface.font(13, .medium)).lineLimit(1).frame(maxWidth: interface(150))
+                } else {
+                    Image(systemName: "square.stack").font(interface.font(14))
+                }
+                Image(systemName: "chevron.down").font(interface.font(9, .bold))
+            }
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Choose which vaults to search (⌘1 to ⌘9)")
+        .accessibilityLabel("Vaults to search")
+        .accessibilityValue(active?.name ?? "All Vaults")
     }
 
-    private var resultsList: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(results.enumerated()), id: \.element.id) { index, summary in
+    private func choice(_ title: String, _ id: String?) -> some View {
+        Toggle(title, isOn: Binding(get: { store.activeCollection?.id == id }, set: { _ in model.showCollection(id) }))
+    }
+}
+
+/// Asks to unlock right here, without the main window.
+private struct QuickAccessLocked: View {
+    let model: QuickAccessModel
+    @Environment(\.interface) private var interface
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            AppIconImage(size: 46).accessibilityHidden(true)
+            if model.appState.phase == .locked {
+                VStack(alignment: .leading, spacing: 8) {
+                    UnlockField(model: model.unlock)
+                    if model.unlock.needsSecretKey { SecretKeyField(model: model.unlock) }
+                    UnlockMessageLine(text: model.unlock.message ?? "Unlock Passwards to search your items.", reservesSpace: false)
+                }
+            } else if model.isLoading {
                 HStack(spacing: 10) {
-                    ItemIconView(summary: summary, size: 28)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(summary.overview.title.isEmpty ? "Untitled" : summary.overview.title)
-                            .font(.callout.weight(.medium))
-                        if !summary.overview.subtitle.isEmpty {
-                            Text(summary.overview.subtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    ProgressView().controlSize(.small)
+                    Text("Opening your vault…").font(interface.font(14)).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+            } else {
+                HStack {
+                    Text(model.appState.phase == .databaseError ? "Your vault couldn’t be opened." : "Set up Passwards first.").font(interface.font(14)).foregroundStyle(.secondary)
                     Spacer()
-                    if index == selectedIndex {
-                        Text("⏎ copy password")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    Button("Open Passwards") {
+                        model.hide()
+                        AppWindows.shared.showMain()
                     }
-                    if summary.overview.isFavorite {
-                        Image(systemName: "star.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.yellow)
-                    }
+                    .buttonStyle(.transferPrimary)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(index == selectedIndex ? Theme.accent.opacity(0.25) : .clear)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    selectedIndex = index
-                    copyPrimary()
-                }
+                .frame(minHeight: 46)
             }
         }
-        .padding(.vertical, 4)
-    }
-
-    private var hintsRow: some View {
-        HStack(spacing: 14) {
-            hint("⏎", "password")
-            hint("⌘C", "username")
-            hint("⇧⌘C", "password")
-            hint("⌥⌘C", "one-time code")
-            hint("⇧⌘O", "open")
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-    }
-
-    private func hint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 3) {
-            Text(key)
-                .font(.caption2.monospaced())
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var lockedState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "lock.fill")
-                .font(.system(size: 28))
-                .foregroundStyle(.secondary)
-            Text("Passwards is locked")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            HStack {
-                if appState.biometricUnlockAllowed {
-                    Button {
-                        Task {
-                            if await appState.unlockWithTouchID() {
-                                await appState.vaultStore?.reloadFromRemote()
-                            }
-                        }
-                    } label: {
-                        Label("Unlock with Touch ID", systemImage: "touchid")
-                    }
-                }
-                Button("Open Passwards") { openInApp() }
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 140)
-    }
-
-    // MARK: Actions
-
-    private var selected: ItemSummary? {
-        results.indices.contains(selectedIndex) ? results[selectedIndex] : nil
-    }
-
-    private func copyPrimary() {
-        copyField(.password, label: "Password copied")
-    }
-
-    private func copyField(_ purpose: FieldPurpose, label: String) {
-        guard let summary = selected, let store else { return }
-        Task {
-            guard let item = await store.item(id: summary.id),
-                  let field = item.details.firstField(withPurpose: purpose),
-                  !field.value.isEmpty else {
-                flash("No \(purpose == .username ? "username" : "password") on this item")
-                return
-            }
-            ClipboardManager.copy(field.value, concealed: purpose == .password)
-            flash(label)
-            try? await Task.sleep(for: .milliseconds(650))
-            dismiss()
-        }
-    }
-
-    private func copyOTP() {
-        guard let summary = selected, let store else { return }
-        Task {
-            guard let item = await store.item(id: summary.id),
-                  let field = item.details.firstField(ofKind: .otp),
-                  let generator = TOTPGenerator(userInput: field.value) else {
-                flash("No one-time password on this item")
-                return
-            }
-            ClipboardManager.copy(generator.code(), concealed: true)
-            flash("One-time code copied")
-            try? await Task.sleep(for: .milliseconds(650))
-            dismiss()
-        }
-    }
-
-    private func openInApp() {
-        if let summary = selected, let store {
-            store.selectedItemID = summary.id
-            store.sidebarSelection = .allItems
-        }
-        dismiss()
-        NSApp.activate()
-        NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
-    }
-
-    private func flash(_ message: String) {
-        feedback = message
-        Task {
-            try? await Task.sleep(for: .seconds(1.2))
-            feedback = nil
-        }
+        .padding(16)
     }
 }

@@ -7,8 +7,9 @@ public protocol SSHAgentBackend: Sendable {
     func identities() async -> [(blob: Data, comment: String)]
     /// Sign `data` with the key whose public blob is `keyBlob`. `flags` are the
     /// SIGN_REQUEST flags (SSH_AGENT_RSA_SHA2_256/512). Returns the SSH signature
-    /// blob, or nil if there is no such key or the user declined.
-    func sign(keyBlob: Data, data: Data, flags: UInt32) async -> Data?
+    /// blob, or nil if there is no such key or the user declined. `peer` is the
+    /// program asking.
+    func sign(keyBlob: Data, data: Data, flags: UInt32, peer: SocketPeer) async -> Data?
 }
 
 /// The OpenSSH agent protocol (draft-miller-ssh-agent): length-prefixed
@@ -20,7 +21,6 @@ public enum SSHAgentProtocol {
     static let signRequest: UInt8 = 13
     // Responses (agent → client)
     static let agentFailure: UInt8 = 5
-    static let agentSuccess: UInt8 = 6
     static let identitiesAnswer: UInt8 = 12
     static let signResponse: UInt8 = 14
 
@@ -29,7 +29,7 @@ public enum SSHAgentProtocol {
     /// Handles one decoded agent message (type byte + body) and returns the
     /// response body. Unknown requests get SSH_AGENT_FAILURE, which is the
     /// protocol's "I don't support that" — clients fall back gracefully.
-    public static func handle(_ message: Data, backend: SSHAgentBackend) async -> Data {
+    public static func handle(_ message: Data, backend: SSHAgentBackend, peer: SocketPeer) async -> Data {
         guard let type = message.first else { return failure }
         var reader = SSHWireReader(Data(message.dropFirst()))
 
@@ -49,7 +49,7 @@ public enum SSHAgentProtocol {
             guard let keyBlob = try? reader.readString(),
                   let data = try? reader.readString() else { return failure }
             let flags = (try? reader.readUInt32()) ?? 0   // RSA SHA2 selection
-            guard let signature = await backend.sign(keyBlob: keyBlob, data: data, flags: flags) else {
+            guard let signature = await backend.sign(keyBlob: keyBlob, data: data, flags: flags, peer: peer) else {
                 return failure
             }
             var writer = SSHWireWriter()

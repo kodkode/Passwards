@@ -1,4 +1,5 @@
 import Foundation
+import PasswardsCore
 
 /// Platform-service seams that let the shared orchestration drive OS-specific
 /// behavior without importing AppKit/UIKit. Each app provides concrete
@@ -21,13 +22,33 @@ public protocol PasteboardService {
     func clearSecret()
 }
 
+extension ItemField {
+    /// Whether a copy of this field must be concealed and auto-cleared. Broader
+    /// than `kind.isSecret`: a password can sit in a plain field (e.g. imported),
+    /// and a kind from a newer version may be a secret.
+    public var isSecretWhenCopied: Bool {
+        if case .unknown = kind { return true }
+        return kind.isSecret || purpose == .password
+    }
+}
+
 /// Drives the inactivity / system-event auto-lock. The app implements the
 /// platform triggers and calls `onShouldLock`; the controller wires `lock()`.
 @MainActor
 public protocol AutoLockService: AnyObject {
     var onShouldLock: (() -> Void)? { get set }
+    /// Why it is calling `onShouldLock`; the lock screen can say so.
+    var lockReason: LockReason? { get }
     func start()
     func stop()
+}
+
+extension AutoLockService {
+    public var lockReason: LockReason? { nil }
+}
+
+public enum LockReason: Sendable {
+    case manual, idle, sleep, screenLocked, screensaver, background
 }
 
 /// Reports app foreground state so the lock screen can auto-prompt biometrics on

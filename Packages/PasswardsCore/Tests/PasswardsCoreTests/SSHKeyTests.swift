@@ -33,7 +33,7 @@ struct SSHKeyTests {
     static let ecdsaFingerprint = "SHA256:TijRGOohiaMFHMxKfSq0rMbAt2k28jTIW+/yuE2XrIU"
 
     @Test func parsesEd25519() throws {
-        let key = try SSHKey.parseOpenSSHPrivateKey(Self.ed25519PEM)
+        let key = try SSHKey.parse(Self.ed25519PEM)
         #expect(key.algorithm == .ed25519)
         #expect(key.comment == "test@2password")
         #expect(key.publicKeyBlob.base64EncodedString() == Self.ed25519Blob)
@@ -43,12 +43,12 @@ struct SSHKeyTests {
     @Test func parsesKeyWithStrippedNewlines() throws {
         // A key pasted into a single-line field loses its newlines — must still parse.
         let collapsed = Self.ed25519PEM.replacingOccurrences(of: "\n", with: "")
-        let key = try SSHKey.parseOpenSSHPrivateKey(collapsed)
+        let key = try SSHKey.parse(collapsed)
         #expect(key.publicKeyBlob.base64EncodedString() == Self.ed25519Blob)
     }
 
     @Test func ed25519SignatureVerifies() throws {
-        let key = try SSHKey.parseOpenSSHPrivateKey(Self.ed25519PEM)
+        let key = try SSHKey.parse(Self.ed25519PEM)
         let message = Data("the quick brown fox".utf8)
         let sigBlob = try key.sign(message)
 
@@ -65,7 +65,7 @@ struct SSHKeyTests {
     }
 
     @Test func parsesAndSignsECDSAP256() throws {
-        let key = try SSHKey.parseOpenSSHPrivateKey(Self.ecdsaPEM)
+        let key = try SSHKey.parse(Self.ecdsaPEM)
         #expect(key.algorithm == .ecdsaP256)
         #expect(key.fingerprintSHA256 == Self.ecdsaFingerprint)
 
@@ -118,7 +118,7 @@ struct SSHKeyTests {
     static let rsaFingerprint = "SHA256:jYojQWAg4Y2snoQacHYS7YwxKJ7sWs7m8+ZtT7URnHU"
 
     @Test func parsesAndSignsRSA() throws {
-        let key = try SSHKey.parseOpenSSHPrivateKey(Self.rsaPEM)
+        let key = try SSHKey.parse(Self.rsaPEM)
         #expect(key.algorithm == .rsa)
         #expect(key.comment == "test@2password")
         #expect(key.fingerprintSHA256 == Self.rsaFingerprint)
@@ -144,14 +144,21 @@ struct SSHKeyTests {
         }
     }
 
-    @Test func rejectsMalformedKeys() {
-        #expect(throws: SSHWireError.self) {
-            _ = try SSHKey.parseOpenSSHPrivateKey("not a key")
-        }
+    @Test func explainsUnusableText() {
+        #expect(throws: SSHKeyError.notAPrivateKey) { try SSHKey.parse("not a key") }
+        #expect(throws: SSHKeyError.publicKeyOnly) { try SSHKey.parse("ssh-ed25519 \(Self.ed25519Blob) me@mac") }
+        #expect(throws: SSHKeyError.puttyFormat) { try SSHKey.parse("PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none") }
         // Valid base64, but not the openssh-key-v1 container.
-        #expect(throws: SSHWireError.self) {
-            _ = try SSHKey.parseOpenSSHPrivateKey(
-                "-----BEGIN OPENSSH PRIVATE KEY-----\nQUJDREVG\n-----END OPENSSH PRIVATE KEY-----")
+        #expect(throws: SSHKeyError.damaged) {
+            try SSHKey.parse("-----BEGIN OPENSSH PRIVATE KEY-----\nQUJDREVG\n-----END OPENSSH PRIVATE KEY-----")
+        }
+        // Cut off in the middle.
+        #expect(throws: SSHKeyError.notAPrivateKey) { try SSHKey.parse(String(Self.ed25519PEM.prefix(200))) }
+    }
+
+    @Test func rejectsRSANumbersThatWouldCrashSigning() {
+        #expect(throws: SSHWireError.malformedKey) {
+            try SSHKey.rsa(n: Data([0xFF]), e: Data([3]), d: Data([5]), p: Data([1]), q: Data([0]), iqmp: Data([1]), comment: "")
         }
     }
 

@@ -11,11 +11,16 @@ enum IOSAppGroup {
 
 /// iOS pasteboard adapter for the shared `PasteboardService` seam.
 struct IOSPasteboardService: PasteboardService {
+    /// Stored with every secret we copy, so locking clears that secret but not
+    /// something copied from another app since. (`changeCount` can't tell: focusing
+    /// a text field raises it without changing the contents.)
+    private static let secretMarker = "com.michael.passwards.secret"
+
     func copy(_ value: String, concealed: Bool) {
         if concealed {
             // Keep secrets off other devices (no Universal Clipboard) and auto-expire.
             UIPasteboard.general.setItems(
-                [["public.utf8-plain-text": value]],
+                [["public.utf8-plain-text": value, Self.secretMarker: Data([1])]],
                 options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(90)]
             )
         } else {
@@ -24,6 +29,7 @@ struct IOSPasteboardService: PasteboardService {
     }
 
     func clearSecret() {
+        guard UIPasteboard.general.contains(pasteboardTypes: [Self.secretMarker]) else { return }
         UIPasteboard.general.items = []
     }
 }
@@ -34,6 +40,7 @@ struct IOSPasteboardService: PasteboardService {
 @MainActor
 final class IOSAutoLockService: AutoLockService {
     var onShouldLock: (() -> Void)?
+    let lockReason: LockReason? = .background
     private(set) var isArmed = false
 
     func start() { isArmed = true }

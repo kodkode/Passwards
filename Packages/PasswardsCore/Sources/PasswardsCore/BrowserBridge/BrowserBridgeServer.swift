@@ -7,8 +7,9 @@ import os
 /// kept abstract here so the whole server is testable headless.
 public protocol BrowserBridgeDelegate: Sendable {
     /// Show the verification code and ask the user to approve the new
-    /// browser pairing. Return false to reject.
-    func approveBrowserPairing(verificationCode: String) async -> Bool
+    /// browser pairing. Return false to reject. `client` is what the browser calls
+    /// itself, which proves nothing.
+    func approveBrowserPairing(verificationCode: String, client: String?) async -> Bool
     /// Serve one decrypted RPC. Implementations decide lock-state policy.
     func handleBrowserRequest(_ request: BrowserRequest) async -> BrowserResponse
 }
@@ -16,7 +17,9 @@ public protocol BrowserBridgeDelegate: Sendable {
 /// Persistence for approved pairings (the app stores them in the Keychain).
 public protocol BrowserPairingStore: Sendable {
     func pairingSecret(forExtensionKey key: Data) async -> Data?
-    func savePairing(extensionKey: Data, secret: Data) async
+    func savePairing(extensionKey: Data, secret: Data, client: String?) async
+    /// A session of this pairing sent its first valid message.
+    func notePairingUse(extensionKey: Data, client: String?) async
 }
 
 /// Unix-socket server speaking the `BrowserWireMessage` protocol.
@@ -38,6 +41,7 @@ public actor BrowserBridgeServer {
     /// Unix socket inside a group container both sides are entitled for). The
     /// short filename keeps the path under the 104-byte `sockaddr_un` limit.
     public static func defaultSocketPath() -> String {
+        if let test = TestMode.socketPath("2pw.sock") { return test }
         if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) {
             return container.appendingPathComponent("2pw.sock").path
         }
@@ -56,6 +60,14 @@ public actor BrowserBridgeServer {
 
     /// Per-`cid` decrypted session, owned here (not in the transient socket).
     private struct Session {
+        /// Tells a session apart from a later one with the same `cid`.
+        let id = UUID()
+        let extensionKey: Data
+        let client: String?
+        /// The peer has sent a message that decrypts, so it holds the pairing secret.
+        var isProven = false
+        /// Where its last message came from.
+        var connection: ObjectIdentifier?
         var extensionToApp: SymmetricKey
         var appToExtension: SymmetricKey
         var receiveSeq: UInt64
@@ -70,6 +82,7 @@ public actor BrowserBridgeServer {
         enum Verdict { case pending, confirmed, rejected }
         var secret: Data
         var extensionKey: Data
+        var client: String?
         var verdict: Verdict
         var createdAt: Date
     }
@@ -84,6 +97,11 @@ public actor BrowserBridgeServer {
     private var connectionTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var sessions: [String: Session] = [:]
     private var pendingPairings: [String: PendingPairing] = [:]
+    /// App keys committed to but not revealed yet, by `cid`.
+    private var offeredKeys: [String: (key: Curve25519.KeyAgreement.PrivateKey, createdAt: Date)] = [:]
+    private var isAwaitingApproval = false
+    /// Revoked since launch, for a session start that already has the secret.
+    private var revokedKeys: Set<Data> = []
 
     public init(socketPath: String, delegate: BrowserBridgeDelegate, pairings: BrowserPairingStore) {
         self.path = socketPath
@@ -131,7 +149,23 @@ public actor BrowserBridgeServer {
         connectionTasks.removeAll()
         sessions.removeAll()
         pendingPairings.removeAll()
+        offeredKeys.removeAll()
         unlink(path)
+    }
+
+    /// Ends every session of a pairing at once, including a request the app is
+    /// still working on. Remove it from the pairing store first.
+    public func revoke(extensionKey: Data) {
+        revokedKeys.insert(extensionKey)
+        sessions = sessions.filter { $0.value.extensionKey != extensionKey }
+        pendingPairings = pendingPairings.filter { $0.value.extensionKey != extensionKey }
+    }
+
+    /// Pairings with an open connection that has proven it holds the secret.
+    public func connectedExtensionKeys() -> Set<Data> {
+        Set(sessions.values.filter { session in
+            session.isProven && session.connection != nil
+        }.map(\.extensionKey))
     }
 
     private func adopt(_ connection: NWConnection) {
@@ -139,12 +173,13 @@ public actor BrowserBridgeServer {
         let bridge = BridgeConnection(connection: connection, server: self)
         connectionTasks[id] = Task {
             await bridge.run()
-            await self.forget(id)
+            self.forget(id)
         }
     }
 
     private func forget(_ id: ObjectIdentifier) {
         connectionTasks[id] = nil
+        for (cid, session) in sessions where session.connection == id { sessions[cid]?.connection = nil }
     }
 
     // MARK: Dispatch (all state lives here, serialized by the actor)
@@ -152,15 +187,16 @@ public actor BrowserBridgeServer {
     /// Handle one inbound wire message and return exactly one reply. One reply
     /// per inbound message is what keeps the protocol usable over Safari's
     /// per-message `beginRequest`/`completeRequest` relay.
-    func handle(_ message: BrowserWireMessage) async -> BrowserWireMessage {
+    func handle(_ message: BrowserWireMessage, from connection: ObjectIdentifier? = nil) async -> BrowserWireMessage {
         switch message.type {
-        case .pairRequest:  return await handlePairRequest(message)
+        case .pairRequest:  return handlePairRequest(message)
+        case .pairKey:      return handlePairKey(message)
         case .pairPoll:     return handlePairPoll(message.cid)
         case .sessionStart: return await handleSessionStart(message)
         case .sessionEnd:
             if let cid = message.cid { sessions[cid] = nil }
             return BrowserWireMessage(type: .sessionEnd, cid: message.cid)
-        case .enc:          return await handleEnc(message)
+        case .enc:          return await handleEnc(message, from: connection)
         default:
             return BrowserWireMessage(type: .error, cid: message.cid, message: "protocol error")
         }
@@ -168,43 +204,77 @@ public actor BrowserBridgeServer {
 
     // MARK: Pairing (request → response, then poll for the user's verdict)
 
-    private func handlePairRequest(_ message: BrowserWireMessage) async -> BrowserWireMessage {
-        guard let cid = message.cid,
+    /// Step 1: commit to a fresh app key without revealing it.
+    private func handlePairRequest(_ message: BrowserWireMessage) -> BrowserWireMessage {
+        guard let cid = message.cid else {
+            return BrowserWireMessage(type: .error, message: "invalid pairing request")
+        }
+        // Versions before the commitment sent their key here.
+        guard message.publicKey == nil else {
+            return BrowserWireMessage(type: .error, cid: cid, message: "Reload the Passwards extension to update it, then try again.")
+        }
+        pruneStalePairings()
+        guard offeredKeys[cid] == nil, pendingPairings[cid] == nil else {
+            return BrowserWireMessage(type: .error, cid: cid, message: "pairing already in progress")
+        }
+        let key = Curve25519.KeyAgreement.PrivateKey()
+        offeredKeys[cid] = (key, Date())
+        let commitment = BrowserChannelCrypto.commitment(toAppPublicKey: key.publicKey.rawRepresentation)
+        return BrowserWireMessage(type: .pairCommit, cid: cid, commitment: commitment.base64EncodedString())
+    }
+
+    /// Step 2: the extension's key fixes the code, so ask the user right away. An
+    /// attacker can't try again with new keys without another prompt.
+    private func handlePairKey(_ message: BrowserWireMessage) -> BrowserWireMessage {
+        guard let cid = message.cid, let appKeyPair = offeredKeys.removeValue(forKey: cid)?.key,
               let keyB64 = message.publicKey, let extensionKey = Data(base64Encoded: keyB64), extensionKey.count == 32 else {
             return BrowserWireMessage(type: .error, cid: message.cid, message: "invalid pairing request")
         }
-        let appKeyPair = Curve25519.KeyAgreement.PrivateKey()
+        // One question at a time, so prompts can't be stacked up to wear the user down.
+        guard !isAwaitingApproval else {
+            return BrowserWireMessage(type: .error, cid: cid, message: "Another browser is waiting for approval in Passwards.")
+        }
         let appPublic = appKeyPair.publicKey.rawRepresentation
         guard let (secret, code) = try? BrowserChannelCrypto.pairing(
             myPrivateKey: appKeyPair, peerPublicKey: extensionKey,
             extensionPublicKey: extensionKey, appPublicKey: appPublic) else {
             return BrowserWireMessage(type: .error, cid: cid, message: "invalid public key")
         }
-
-        pruneStalePairings()
         pendingPairings[cid] = PendingPairing(
             secret: secret.withUnsafeBytes { Data($0) },
-            extensionKey: extensionKey, verdict: .pending, createdAt: Date())
+            extensionKey: extensionKey, client: Self.label(message.client), verdict: .pending, createdAt: Date())
+        isAwaitingApproval = true
 
         // Ask the user out of band; the extension learns the verdict via
         // pairPoll (Safari can't be handed an unsolicited push).
         let delegate = self.delegate
+        let client = Self.label(message.client)
         Task { [weak self] in
-            let approved = await delegate.approveBrowserPairing(verificationCode: code)
-            await self?.completePairing(cid: cid, approved: approved)
+            let approved = await delegate.approveBrowserPairing(verificationCode: code, client: client)
+            await self?.completePairing(cid: cid, extensionKey: extensionKey, approved: approved)
         }
         return BrowserWireMessage(type: .pairResponse, cid: cid, publicKey: appPublic.base64EncodedString())
     }
 
-    private func completePairing(cid: String, approved: Bool) async {
-        guard var pending = pendingPairings[cid] else { return }
+    private func completePairing(cid: String, extensionKey: Data, approved: Bool) async {
+        isAwaitingApproval = false
+        guard var pending = pendingPairings[cid], pending.extensionKey == extensionKey else { return }
         if approved {
-            await pairings.savePairing(extensionKey: pending.extensionKey, secret: pending.secret)
+            await pairings.savePairing(extensionKey: pending.extensionKey, secret: pending.secret, client: pending.client)
             pending.verdict = .confirmed
         } else {
             pending.verdict = .rejected
         }
         pendingPairings[cid] = pending
+    }
+
+    /// The name goes into a prompt and a list, so it can't be long or contain
+    /// line breaks or other tricks.
+    static func label(_ client: String?) -> String? {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " .-"))
+        let text = String(String.UnicodeScalarView((client ?? "").unicodeScalars.filter(allowed.contains)).prefix(40))
+            .trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
     }
 
     private func handlePairPoll(_ cid: String?) -> BrowserWireMessage {
@@ -234,6 +304,9 @@ public actor BrowserBridgeServer {
         guard let secretData = await pairings.pairingSecret(forExtensionKey: extensionKey) else {
             return BrowserWireMessage(type: .error, cid: cid, message: "not paired")
         }
+        guard !revokedKeys.contains(extensionKey) else {
+            return BrowserWireMessage(type: .error, cid: cid, message: "not paired")
+        }
         let appEphemeral = Curve25519.KeyAgreement.PrivateKey()
         let appEphemeralPublic = appEphemeral.publicKey.rawRepresentation
         guard let keys = try? BrowserChannelCrypto.sessionKeys(
@@ -246,18 +319,18 @@ public actor BrowserBridgeServer {
         // A fresh session-start replaces any prior session for this cid (fresh
         // ephemerals → fresh keys → counters reset to 0).
         sessions[cid] = Session(
+            extensionKey: extensionKey, client: Self.label(message.client),
             extensionToApp: keys.extensionToApp, appToExtension: keys.appToExtension,
             receiveSeq: 0, sendSeq: 0, lastSeen: Date())
         return BrowserWireMessage(type: .sessionAccept, cid: cid, ephemeralKey: appEphemeralPublic.base64EncodedString())
     }
 
-    private func handleEnc(_ message: BrowserWireMessage) async -> BrowserWireMessage {
+    private func handleEnc(_ message: BrowserWireMessage, from connection: ObjectIdentifier?) async -> BrowserWireMessage {
         guard let cid = message.cid, var session = sessions[cid] else {
             return BrowserWireMessage(type: .error, cid: message.cid, message: "no session")
         }
         guard let plaintext = try? BrowserChannelCrypto.open(
-                message, from: .extensionSide, expectedSeq: session.receiveSeq, key: session.extensionToApp),
-              let request = try? JSONDecoder().decode(BrowserRequest.self, from: plaintext) else {
+                message, from: .extensionSide, expectedSeq: session.receiveSeq, key: session.extensionToApp) else {
             // Desync or tampering: drop the session so the extension re-handshakes.
             sessions[cid] = nil
             return BrowserWireMessage(type: .error, cid: cid, message: "session desync")
@@ -269,9 +342,23 @@ public actor BrowserBridgeServer {
         session.receiveSeq += 1
         session.sendSeq += 1
         session.lastSeen = Date()
+        session.connection = connection
+        let isFirst = !session.isProven
+        session.isProven = true
         sessions[cid] = session
+        if isFirst { await pairings.notePairingUse(extensionKey: session.extensionKey, client: session.client) }
 
-        let response = await delegate.handleBrowserRequest(request)
+        // A request from a newer extension is refused, not treated as tampering.
+        let response = if let request = try? JSONDecoder().decode(BrowserRequest.self, from: plaintext),
+                          request.method != .unsupported {
+            await delegate.handleBrowserRequest(request)
+        } else {
+            BrowserResponse(id: 0, error: BrowserResponse.unsupported)
+        }
+        // Revoked while the user was approving it: nothing goes out.
+        guard sessions[cid]?.id == session.id else {
+            return BrowserWireMessage(type: .error, cid: cid, message: "no session")
+        }
         guard let payload = try? JSONEncoder().encode(response),
               var sealed = try? BrowserChannelCrypto.seal(payload, role: .app, seq: sendSeq, key: session.appToExtension) else {
             sessions[cid] = nil
@@ -291,6 +378,7 @@ public actor BrowserBridgeServer {
     private func pruneStalePairings() {
         let cutoff = Date().addingTimeInterval(-Self.pairingTTL)
         pendingPairings = pendingPairings.filter { $0.value.createdAt > cutoff }
+        offeredKeys = offeredKeys.filter { $0.value.createdAt > cutoff }
     }
 }
 
@@ -315,7 +403,7 @@ private actor BridgeConnection {
                 buffer += chunk
                 for frame in try NativeMessageFraming.drainFrames(from: &buffer) {
                     let message = try NativeMessageFraming.decodeMessage(frame)
-                    if let reply = await server?.handle(message) {
+                    if let reply = await server?.handle(message, from: ObjectIdentifier(connection)) {
                         try await send(reply)
                     }
                 }

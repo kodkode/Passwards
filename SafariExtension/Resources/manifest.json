@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Passwards",
-  "version": "1.0",
+  "version": "1.1",
   "description": "Fill and save Passwards logins in your browser.",
   "permissions": [
     "nativeMessaging",
@@ -15,6 +15,25 @@
   "action": {
     "default_popup": "popup.html",
     "default_title": "Passwards"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+X",
+        "mac": "Command+Shift+X"
+      },
+      "description": "Open Passwards"
+    },
+    "fill-login": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Period",
+        "mac": "Command+Shift+Period"
+      },
+      "description": "Fill the login for this page"
+    },
+    "lock": {
+      "description": "Lock Passwards"
+    }
   },
   "content_scripts": [
     {

@@ -18,23 +18,84 @@ public actor SyncEngine {
         case syncing
         case error(String)
         case accountUnavailable
+        /// iCloud holds a different Passwards account. Sync is halted so neither
+        /// account overwrites the other.
+        case accountConflict
     }
+
+    typealias AccountFetcher = @Sendable () async throws -> AccountCrypto.AccountKeyRecord?
+    /// Records by ID; nil for one that is gone. Leaves out what couldn't be fetched.
+    typealias RecordFetcher = @Sendable ([CKRecord.ID]) async throws -> [CKRecord.ID: CKRecord?]
 
     let database: AppDatabase
     let containerIdentifier: String
     var engine: CKSyncEngine?
+    private let fetchAccount: AccountFetcher
+    private let fetchRecords: RecordFetcher
+    let cloud: any ReplacementCloud
+    /// Set by `stop()`, so a `start()` suspended on the network can't create an
+    /// engine after its owner has let go of it.
+    private var isStopped = false
+    /// Sticky for this engine's lifetime: a conflict can't resolve by itself, so
+    /// don't ask CloudKit again on every save. Relaunching or toggling sync retries.
+    var hasAccountConflict = false
+    /// See `replaceCloudAccount`.
+    var isReplacing = false
     public private(set) var status: Status = .idle
     var onStatusChange: (@Sendable (Status) -> Void)?
 
     /// Records that failed to apply because a parent row hasn't arrived yet
     /// (e.g. item before its vault); retried after each fetch completes.
     var deferredRecords: [CKRecord] = []
+    /// Records that couldn't be stored for another reason, such as a full disk.
+    /// Retried after each fetch and at each sync.
+    private(set) var failedRecords: [CKRecord] = []
+    private(set) var failedDeletions: Set<CKRecord.ID> = []
+    private var hasFailures: Bool { !failedRecords.isEmpty || !failedDeletions.isEmpty }
+    /// Vaults deleted on another device, applied when the fetch is complete: an item
+    /// moved out of one may still be on its way, and would be deleted with it.
+    var heldVaultDeletions: Set<CKRecord.ID> = []
+    /// What this fetch deleted: records under it are never coming.
+    private var deletedInFetch: Set<String> = []
+    /// The newest state token, while something above is only in memory. Stored once
+    /// that has been applied, so a quit before then fetches those changes again.
+    private var unsavedState: Data?
+    /// The last reason a change couldn't be uploaded, until everything pending is
+    /// queued again.
+    private var uploadProblem: String?
+    /// Whether a complete fetch has been stored since the start. Until then a purge isn't
+    /// sent: the item may have been restored on another device, see `cancelPurge`.
+    private var hasFetched = false
 
     var zoneID: CKRecordZone.ID { CKRecordZone.ID(zoneName: Self.zoneName) }
 
     public init(database: AppDatabase, containerIdentifier: String) {
+        self.init(database: database, containerIdentifier: containerIdentifier) {
+            try await Self.fetchRemoteAccount(containerIdentifier: containerIdentifier)
+        } fetchRecords: { ids in
+            let results = try await CKContainer(identifier: containerIdentifier).privateCloudDatabase.records(for: ids)
+            var records: [CKRecord.ID: CKRecord?] = [:]
+            for (id, result) in results {
+                switch result {
+                case .success(let record): records[id] = .some(record)
+                case .failure(let error as CKError) where error.code == .unknownItem: records[id] = .some(nil)
+                case .failure: break
+                }
+            }
+            return records
+        }
+    }
+
+    init(
+        database: AppDatabase, containerIdentifier: String, fetchAccount: @escaping AccountFetcher,
+        fetchRecords: @escaping RecordFetcher = { _ in [:] }, cloud: (any ReplacementCloud)? = nil
+    ) {
         self.database = database
         self.containerIdentifier = containerIdentifier
+        self.fetchAccount = fetchAccount
+        self.fetchRecords = fetchRecords
+        self.cloud = cloud ?? LiveReplacementCloud(
+            containerIdentifier: containerIdentifier, zoneID: CKRecordZone.ID(zoneName: Self.zoneName))
     }
 
     public func setStatusHandler(_ handler: @Sendable @escaping (Status) -> Void) {
@@ -46,15 +107,41 @@ public actor SyncEngine {
         onStatusChange?(new)
     }
 
+    /// Idle only when everything went through, so the app never says that it did while
+    /// iCloud refused something or a change couldn't be stored here.
+    func settleStatus() {
+        if hasFailures {
+            setStatus(.error("Some changes from iCloud couldn’t be saved on this device."))
+        } else if let uploadProblem {
+            setStatus(.error(uploadProblem))
+        } else {
+            setStatus(.idle)
+        }
+    }
+
     // MARK: Lifecycle
 
     public func start() async {
-        guard engine == nil else { return }
+        guard engine == nil, !isStopped, !isReplacing else { return }
+        do {
+            // The old account's records must be gone before anything is fetched.
+            try await resumeReplacement()
+        } catch {
+            return setStatus(.error(error.localizedDescription))
+        }
+        guard !hasAccountConflict, !isReplacing else { return }
+        // Nothing may be sent or applied until we know iCloud holds this account
+        // (or none): a second account would overwrite the first one's keys.
+        guard await verifyCloudAccount() else { return }
+        guard engine == nil, !isStopped else { return }
         Self.log.info("starting CKSyncEngine for container \(self.containerIdentifier, privacy: .public)")
         var state: CKSyncEngine.State.Serialization?
         if let data = try? await database.syncMetaValue(key: Self.stateKey) {
             state = try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: data)
         }
+        // The stored state can still hold them from before a quit.
+        let purges = (try? await database.writer.read { try String.fetchAll($0, sql: "SELECT recordName FROM tombstone WHERE purgedItem IS NOT NULL") }) ?? []
+        guard engine == nil, !isStopped else { return }
         let container = CKContainer(identifier: containerIdentifier)
         let configuration = CKSyncEngine.Configuration(
             database: container.privateCloudDatabase,
@@ -63,20 +150,42 @@ public actor SyncEngine {
         )
         let engine = CKSyncEngine(configuration)
         self.engine = engine
+        engine.state.remove(pendingRecordZoneChanges: purges.map { .deleteRecord(recordID($0)) })
         engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
         await enqueuePendingChanges()
     }
 
     public func stop() {
+        isStopped = true
         engine = nil
     }
 
     public func manualSync() async {
+        // A start that failed its account check (e.g. offline) is retried here.
+        if engine == nil { await start() }
         guard let engine else { return }
+        if hasFailures {
+            await applyWaiting()
+            if let unsavedState { await saveState(unsavedState) }
+        }
         do {
             try await engine.sendChanges()
             try await engine.fetchChanges()
-            setStatus(.idle)
+            // An event may have halted sync meanwhile; keep that status.
+            guard self.engine != nil else { return }
+            // Asks again for what couldn't be fetched when its vault or item arrived. The
+            // engine only reports a fetch if something changed.
+            await keepOrphans()
+            if let unsavedState { await saveState(unsavedState) }
+            guard self.engine != nil else { return }
+            // Only now, so an item restored on another device isn't removed as an old one.
+            if !hasFailures {
+                let isFirst = !hasFetched
+                hasFetched = true
+                let hasPurged = try await database.purgeTrash()
+                if hasPurged || isFirst { await enqueuePendingChanges() }
+            }
+            settleStatus()
         } catch {
             Self.log.error("manualSync failed: \(String(describing: error), privacy: .public)")
             setStatus(.error(error.localizedDescription))
@@ -86,14 +195,16 @@ public actor SyncEngine {
     /// Scans for locally pending rows and tombstones and queues them.
     public func enqueuePendingChanges() async {
         guard let engine else { return }
+        uploadProblem = nil // everything is tried again
         do {
+            let hasFetched = hasFetched
             let (hasAccount, vaultIDs, itemIDs, attachmentIDs, tombstones) = try await database.writer.read { db in
                 (
                     try AccountRecord.fetchCount(db) > 0,
                     try String.fetchAll(db, sql: "SELECT id FROM vault WHERE syncState = 'pending'"),
                     try String.fetchAll(db, sql: "SELECT id FROM item WHERE syncState = 'pending'"),
                     try String.fetchAll(db, sql: "SELECT id FROM attachment WHERE syncState = 'pending'"),
-                    try String.fetchAll(db, sql: "SELECT recordName FROM tombstone")
+                    try Self.deletionsToSend(db, hasFetched: hasFetched)
                 )
             }
             var changes: [CKSyncEngine.PendingRecordZoneChange] = []
@@ -114,6 +225,10 @@ public actor SyncEngine {
         }
     }
 
+    static func deletionsToSend(_ db: Database, hasFetched: Bool) throws -> [String] {
+        try String.fetchAll(db, sql: "SELECT recordName FROM tombstone WHERE purgedItem IS NULL OR ?", arguments: [hasFetched])
+    }
+
     func recordID(_ name: String) -> CKRecord.ID {
         CKRecord.ID(recordName: name, zoneID: zoneID)
     }
@@ -130,10 +245,16 @@ public actor SyncEngine {
     private static let accountSystemFieldsKey = "accountSystemFields"
     private static let accountPushedHashKey = "accountPushedHash"
 
+    private static let verifiedAccountKey = "cloudAccountVerified"
+
     private func currentAccountHash() async -> Data? {
         guard let account = try? await database.writer.read({ try AccountRecord.fetchOne($0) }) else { return nil }
+        return Self.hash(account.keyRecord)
+    }
+
+    private static func hash(_ account: AccountCrypto.AccountKeyRecord) -> Data {
         var hasher = SHA256()
-        hasher.update(data: Data(account.id.utf8))
+        hasher.update(data: Data(account.accountID.utf8))
         hasher.update(data: Data(account.email.utf8))
         hasher.update(data: account.kdfSalt)
         hasher.update(data: Data(String(account.kdfIterations).utf8))
@@ -144,7 +265,17 @@ public actor SyncEngine {
         return Data(hasher.finalize())
     }
 
-    private func accountNeedsPush() async -> Bool {
+    /// True when the account row holds a change CloudKit hasn't confirmed. With no
+    /// marker and no recorded push (a fresh sign-in) the server copy is current.
+    private func hasUnpushedAccountChange() async -> Bool {
+        if let marker = try? await database.syncMetaValue(key: AppDatabase.accountLocallyChangedKey), !marker.isEmpty {
+            return true
+        }
+        guard let pushed = (try? await database.syncMetaValue(key: Self.accountPushedHashKey)) ?? nil else { return false }
+        return await currentAccountHash() != pushed
+    }
+
+    func accountNeedsPush() async -> Bool {
         guard let current = await currentAccountHash() else { return false }
         let pushed = (try? await database.syncMetaValue(key: Self.accountPushedHashKey)) ?? nil
         return current != pushed
@@ -155,13 +286,122 @@ public actor SyncEngine {
         return RecordCoder.unarchiveSystemFields(data)
     }
 
-    /// Marks the local account as matching CloudKit: stores the record's system
-    /// fields (etag, for the next UPDATE) and the content hash (so we don't push
-    /// again until the account actually changes).
-    private func noteAccountSynced(systemFields record: CKRecord) async {
+    /// Records what CloudKit now holds: the record's system fields (etag, for the
+    /// next UPDATE) and its content hash (so we don't push again until the account
+    /// changes). Hashes the RECORD, not the local row, so a change made while a
+    /// save was in flight still counts as unpushed.
+    func noteAccountSynced(_ record: CKRecord) async {
+        await noteAccountEtag(record)
+        guard let synced = RecordCoder.accountKeyRecord(from: record) else { return }
+        let hash = Self.hash(synced)
+        try? await database.setSyncMetaValue(hash, key: Self.accountPushedHashKey)
+        if await currentAccountHash() == hash {
+            try? await database.removeSyncMetaValues(keys: [AppDatabase.accountLocallyChangedKey])
+        }
+    }
+
+    private func noteAccountEtag(_ record: CKRecord) async {
         try? await database.setSyncMetaValue(RecordCoder.archiveSystemFields(record), key: Self.accountSystemFieldsKey)
-        if let hash = await currentAccountHash() {
-            try? await database.setSyncMetaValue(hash, key: Self.accountPushedHashKey)
+    }
+
+    // MARK: Account identity
+
+    func localAccountID() async -> String? {
+        (try? await database.writer.read { try AccountRecord.fetchOne($0)?.id }) ?? nil
+    }
+
+    /// Checks that iCloud holds this device's account, or none. The answer is
+    /// remembered, so later launches can start sync offline.
+    func verifyCloudAccount() async -> Bool {
+        guard let localID = await localAccountID() else { return true }
+        let marker = Data(localID.utf8)
+        if (try? await database.syncMetaValue(key: Self.verifiedAccountKey)) == marker { return true }
+        do {
+            let remote = try await fetchAccount()
+            if let remote, remote.accountID != localID {
+                await haltForAccountConflict()
+                return false
+            }
+            if remote == nil, try await database.syncMetaValue(key: Self.accountPushedHashKey) != nil {
+                // Uploaded once, but not to the iCloud account now signed in.
+                guard engine == nil else {
+                    await switchCloudAccount()
+                    return false
+                }
+                try await uploadEverythingAgain(newAccount: true)
+            }
+            try await database.setSyncMetaValue(marker, key: Self.verifiedAccountKey)
+            return true
+        } catch let error as CKError where error.code == .notAuthenticated {
+            setStatus(.accountUnavailable)
+        } catch {
+            setStatus(.error(error.localizedDescription))
+        }
+        return false
+    }
+
+    private func isForeignAccount(_ record: CKRecord) async -> Bool {
+        guard record.recordType == "Account",
+              let incoming = RecordCoder.accountKeyRecord(from: record),
+              let localID = await localAccountID() else { return false }
+        return incoming.accountID != localID
+    }
+
+    /// Stops syncing and forgets everything learned from the other account's zone.
+    func haltForAccountConflict() async {
+        Self.log.error("iCloud holds a different account; sync halted")
+        hasAccountConflict = true
+        engine = nil
+        forgetFetch()
+        try? await database.removeSyncMetaValues(keys: Self.accountKeys)
+        setStatus(.accountConflict)
+    }
+
+    /// Everything in `syncMeta` that is about one iCloud account.
+    private static let accountKeys = [stateKey, accountSystemFieldsKey, accountPushedHashKey, verifiedAccountKey, waitingKey]
+
+    private func forgetFetch() {
+        deferredRecords = []
+        failedRecords = []
+        failedDeletions = []
+        heldVaultDeletions = []
+        deletedInFetch = []
+        unsavedState = nil
+    }
+
+    /// iCloud has none of this device's data (any more), so all of it has to be uploaded
+    /// again. `newAccount`: because it is another iCloud account.
+    func uploadEverythingAgain(newAccount: Bool) async throws {
+        if newAccount { forgetFetch() }
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE vault SET syncState = 'pending', ckSystemFields = NULL")
+            try db.execute(sql: "UPDATE item SET syncState = 'pending', ckSystemFields = NULL")
+            try db.execute(sql: "UPDATE attachment SET syncState = 'pending' WHERE syncState = 'synced'")
+            for key in newAccount ? Self.accountKeys : [Self.accountSystemFieldsKey, Self.accountPushedHashKey] {
+                try db.execute(sql: "DELETE FROM syncMeta WHERE key = ?", arguments: [key])
+            }
+        }
+    }
+
+    private static let cloudUserKey = "cloudUser"
+
+    /// Remembers which iCloud account this device syncs with. True if it was another one.
+    func noteCloudUser(_ id: String) async throws -> Bool {
+        let stored = try await database.syncMetaValue(key: Self.cloudUserKey), new = Data(id.utf8)
+        if stored != new { try await database.setSyncMetaValue(new, key: Self.cloudUserKey) }
+        return stored != nil && stored != new
+    }
+
+    /// Starts over with the iCloud account now signed in.
+    private func switchCloudAccount() async {
+        engine = nil
+        hasFetched = false
+        do {
+            try await uploadEverythingAgain(newAccount: true)
+            setStatus(.accountUnavailable)
+            Task { await manualSync() } // not awaited: this runs inside an event
+        } catch {
+            setStatus(.error(error.localizedDescription))
         }
     }
 
@@ -174,7 +414,15 @@ public actor SyncEngine {
         let db = container.privateCloudDatabase
         let id = CKRecord.ID(recordName: "account", zoneID: CKRecordZone.ID(zoneName: zoneName))
         do {
-            let record = try await db.record(for: id)
+            // Bounded: this runs during app launch and onboarding, which must not
+            // hang on a bad connection.
+            let configuration = CKOperation.Configuration()
+            configuration.qualityOfService = .userInitiated
+            configuration.timeoutIntervalForRequest = 10
+            configuration.timeoutIntervalForResource = 15
+            let record = try await db.configuredWith(configuration: configuration) { db in
+                try await db.record(for: id)
+            }
             return RecordCoder.accountKeyRecord(from: record)
         } catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound {
             return nil
@@ -186,19 +434,34 @@ public actor SyncEngine {
 
 extension SyncEngine: CKSyncEngineDelegate {
     public func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        // Ignore late events from an engine that was stopped or halted, so it
+        // can't write its state token back.
+        guard syncEngine === engine else { return }
         switch event {
         case .stateUpdate(let stateUpdate):
-            if let data = try? JSONEncoder().encode(stateUpdate.stateSerialization) {
-                try? await database.setSyncMetaValue(data, key: Self.stateKey)
-            }
+            if let data = try? JSONEncoder().encode(stateUpdate.stateSerialization) { await saveState(data) }
 
         case .accountChange(let change):
             switch change.changeType {
-            case .signIn:
+            case .signIn(let user):
+                if (try? await noteCloudUser(user.recordName)) == true {
+                    await switchCloudAccount()
+                    return
+                }
+                guard await verifyCloudAccount() else {
+                    if engine === syncEngine { engine = nil }
+                    return
+                }
                 setStatus(.idle)
                 await enqueuePendingChanges()
-            case .signOut, .switchAccounts:
+            case .signOut(let user):
+                _ = try? await noteCloudUser(user.recordName)
+                // The next sign-in may be a different iCloud account: re-check.
+                try? await database.removeSyncMetaValues(keys: [Self.verifiedAccountKey])
                 setStatus(.accountUnavailable)
+            case .switchAccounts(_, let user):
+                _ = try? await noteCloudUser(user.recordName)
+                await switchCloudAccount()
             @unknown default:
                 break
             }
@@ -207,58 +470,61 @@ extension SyncEngine: CKSyncEngineDelegate {
             for deletion in changes.deletions where deletion.zoneID == zoneID {
                 // Zone removed remotely: re-create and re-push everything.
                 syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
-                try? await database.writer.write { db in
-                    try db.execute(sql: "UPDATE vault SET syncState = 'pending'")
-                    try db.execute(sql: "UPDATE item SET syncState = 'pending'")
-                    try db.execute(sql: "UPDATE attachment SET syncState = 'pending'")
-                }
+                try? await uploadEverythingAgain(newAccount: false)
                 await enqueuePendingChanges()
             }
 
         case .fetchedRecordZoneChanges(let changes):
-            for modification in changes.modifications {
-                await applyRemoteRecord(modification.record)
+            // Check before applying anything, so another account's vaults and
+            // items in the same batch never reach the database.
+            for modification in changes.modifications where await isForeignAccount(modification.record) {
+                await haltForAccountConflict()
+                return
             }
-            for deletion in changes.deletions {
-                await applyRemoteDeletion(deletion.recordID)
-            }
+            await applyFetched(changes.modifications.map(\.record), deletions: changes.deletions.map(\.recordID))
+
+        case .didFetchRecordZoneChanges(let result):
+            if result.zoneID == zoneID, result.error == nil { await finishFetch() }
 
         case .sentRecordZoneChanges(let sent):
             Self.log.info("sent: \(sent.savedRecords.count) saved, \(sent.failedRecordSaves.count) failed, \(sent.deletedRecordIDs.count) deleted")
             for save in sent.savedRecords {
                 if save.recordID.recordName == "account" {
-                    await noteAccountSynced(systemFields: save)
+                    await noteAccountSynced(save)
                 }
-                await markSynced(recordName: save.recordID.recordName)
+                await markSynced(save)
             }
-            for deletion in sent.deletedRecordIDs {
+            // Already gone from iCloud counts as deleted.
+            let gone = sent.failedRecordDeletes.filter { [.unknownItem, .zoneNotFound].contains($0.value.code) }
+            for deletion in sent.deletedRecordIDs + gone.keys {
                 try? await database.writer.write { db in
                     try db.execute(sql: "DELETE FROM tombstone WHERE recordName = ?", arguments: [deletion.recordName])
                 }
             }
+            for (recordID, error) in sent.failedRecordDeletes where gone[recordID] == nil { noteUploadProblem(error) }
             for failure in sent.failedRecordSaves {
                 await handleSaveFailure(failure, syncEngine: syncEngine)
+            }
+            // A vault or item that iCloud no longer has was probably deleted on another
+            // device. Fetch that deletion first, and upload again only what is still
+            // here after it; otherwise a rename would bring a deleted vault back.
+            let missing = sent.failedRecordSaves
+                .filter { $0.error.code == .unknownItem && Self.etagRow($0.record.recordID.recordName) != nil }
+                .map(\.record.recordID)
+            if !missing.isEmpty {
+                // Not awaited: a fetch can't finish while this event is being handled.
+                Task {
+                    do { try await syncEngine.fetchChanges() } catch { return } // still pending, so tried again later
+                    guard syncEngine === self.engine else { return }
+                    for recordID in missing where !heldVaultDeletions.contains(recordID) { await recreate(recordID) }
+                }
             }
 
         case .willSendChanges, .willFetchChanges:
             setStatus(.syncing)
 
-        case .didSendChanges:
-            setStatus(.idle)
-
-        case .didFetchChanges:
-            // Retry records deferred on missing parents, until stable.
-            var passes = 0
-            while !deferredRecords.isEmpty && passes < 3 {
-                let batch = deferredRecords
-                deferredRecords = []
-                for record in batch {
-                    await applyRemoteRecord(record)
-                }
-                passes += 1
-            }
-            deferredRecords = []
-            setStatus(.idle)
+        case .didSendChanges, .didFetchChanges:
+            settleStatus()
 
         default:
             break
@@ -270,8 +536,22 @@ extension SyncEngine: CKSyncEngineDelegate {
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
         let scope = context.options.scope
-        let pending = syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }
+        guard syncEngine === engine else { return nil }
+        var pending = syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }
         guard !pending.isEmpty else { return nil }
+        // Send the account by itself first: if it turns out to conflict with
+        // another account, no vault or item has been uploaded yet.
+        let account = CKSyncEngine.PendingRecordZoneChange.saveRecord(recordID("account"))
+        if pending.contains(account) {
+            if await buildRecord(recordName: "account") != nil {
+                pending = [account]
+            } else {
+                // Unbuildable: drop it rather than hold up everything else.
+                syncEngine.state.remove(pendingRecordZoneChanges: [account])
+                pending.removeAll { $0 == account }
+                guard !pending.isEmpty else { return nil }
+            }
+        }
 
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { [weak self] recordID in
             await self?.buildRecord(recordName: recordID.recordName)
@@ -288,15 +568,18 @@ extension SyncEngine: CKSyncEngineDelegate {
             }
             if let id = recordName.dropPrefixOrNil("vault-") {
                 guard let vault = try await database.writer.read({ try VaultRecord.fetchOne($0, key: id) }) else { return nil }
-                return RecordCoder.record(for: vault, recordID: recordID(recordName))
+                return RecordCoder.record(for: vault, recordID: recordID(recordName), baseRecord: archivedRecord(vault.ckSystemFields))
             }
             if let id = recordName.dropPrefixOrNil("item-") {
                 guard let item = try await database.writer.read({ try ItemRecord.fetchOne($0, key: id) }) else { return nil }
                 return RecordCoder.record(for: item, recordID: recordID(recordName), baseRecord: archivedRecord(item.ckSystemFields))
             }
             if let id = recordName.dropPrefixOrNil("attach-") {
-                guard let attachment = try await database.writer.read({ try AttachmentRecord.fetchOne($0, key: id) }) else { return nil }
+                // Only files a saved item uses; and a record without its file is no use to anyone.
+                guard let attachment = try await database.writer.read({ try AttachmentRecord.fetchOne($0, key: id) }),
+                      ["pending", "synced"].contains(attachment.syncState) else { return nil }
                 let fileURL = try attachmentFileURL(id)
+                guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
                 return RecordCoder.record(for: attachment, recordID: recordID(recordName), fileURL: fileURL)
             }
         } catch {
@@ -310,10 +593,7 @@ extension SyncEngine: CKSyncEngineDelegate {
         // Require a canonical UUID (no `/`, no `..`) and verify the resolved
         // path stays inside the Attachments directory before any file op.
         guard UUID(uuidString: id) != nil else { throw AttachmentPathError.invalidID }
-        let appSupport = try FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false
-        )
-        let directory = appSupport.appendingPathComponent("2Password/Attachments", isDirectory: true)
+        let directory = database.attachmentsDirectory
         let destination = directory.appendingPathComponent(id)
         guard destination.standardizedFileURL.path.hasPrefix(directory.standardizedFileURL.path + "/") else {
             throw AttachmentPathError.invalidID
@@ -328,23 +608,229 @@ extension SyncEngine: CKSyncEngineDelegate {
 
     // MARK: Applying incoming records
 
+    func saveState(_ data: Data) async {
+        guard deferredRecords.isEmpty, !hasFailures, heldVaultDeletions.isEmpty else {
+            unsavedState = data
+            return
+        }
+        unsavedState = nil
+        try? await database.setSyncMetaValue(data, key: Self.stateKey)
+    }
+
+    /// Applies one batch. A fetch can take several, and CloudKit doesn't promise that
+    /// a vault comes before its items.
+    func applyFetched(_ records: [CKRecord], deletions: [CKRecord.ID]) async {
+        let order = ["Account", "Vault", "Item", "Attachment"]
+        for type in order {
+            for record in records where record.recordType == type {
+                heldVaultDeletions.remove(record.recordID) // there again
+                forgetWaitingCopies(of: record.recordID)
+                await applyRemoteRecord(record)
+            }
+        }
+        for recordID in deletions {
+            forgetWaitingCopies(of: recordID)
+            deletedInFetch.insert(recordID.recordName)
+            if recordID.recordName.hasPrefix("vault-") {
+                heldVaultDeletions.insert(recordID)
+            } else {
+                await applyRemoteDeletion(recordID)
+            }
+        }
+        // An item deleted elsewhere can leave tombstones for files only this device knew.
+        if !deletions.isEmpty { await enqueuePendingChanges() }
+    }
+
+    /// Something newer arrived, which an older copy must not replace later.
+    private func forgetWaitingCopies(of recordID: CKRecord.ID) {
+        deferredRecords.removeAll { $0.recordID == recordID }
+        failedRecords.removeAll { $0.recordID == recordID }
+        failedDeletions.remove(recordID)
+    }
+
+    /// Everything has been fetched: settles what had to wait for that.
+    func finishFetch() async {
+        await applyWaiting()
+        let deletions = heldVaultDeletions
+        heldVaultDeletions = []
+        for recordID in deletions { await applyRemoteDeletion(recordID) }
+        await keepOrphans()
+        if let unsavedState { await saveState(unsavedState) }
+        // Likewise for a vault's contents.
+        if !deletions.isEmpty { await enqueuePendingChanges() }
+    }
+
+    /// Tries again to store what couldn't be yet.
+    private func applyWaiting() async {
+        let (records, deletions) = (failedRecords, failedDeletions)
+        failedRecords = []
+        failedDeletions = []
+        for record in records { await applyRemoteRecord(record) }
+        for recordID in deletions { await applyRemoteDeletion(recordID) }
+        for _ in 0..<3 where !deferredRecords.isEmpty {
+            let batch = deferredRecords
+            deferredRecords = []
+            for record in batch { await applyRemoteRecord(record) }
+        }
+    }
+
+    // MARK: Records fetched before their vault or item
+    //
+    // The parent may be uploaded later than its contents, and an attachment later than
+    // its record. CloudKit doesn't send the contents again then, so their names are
+    // kept, and fetched once the parent is here.
+
+    private static let waitingKey = "recordsWaitingForParent"
+
+    /// Record name → its parent's.
+    static func waitingRecords(_ db: Database) throws -> [String: String] {
+        guard let data = try Data.fetchOne(db, sql: "SELECT value FROM syncMeta WHERE key = ?", arguments: [waitingKey]) else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    private static func setWaitingRecords(_ db: Database, _ waiting: [String: String]) throws {
+        try AppDatabase.setSyncMetaValue(db, JSONEncoder().encode(waiting), key: waitingKey)
+    }
+
+    private static func parent(of record: CKRecord) -> String? {
+        (record["vaultId"] as? String).map { "vault-\($0)" } ?? (record["itemId"] as? String).map { "item-\($0)" }
+    }
+
+    private func keepOrphans() async {
+        let orphans = deferredRecords
+        do {
+            let stored = try await database.writer.read(Self.waitingRecords)
+            var waiting = stored
+            for record in orphans { waiting[record.recordID.recordName] = Self.parent(of: record) }
+            waiting = waiting.filter { !deletedInFetch.contains($0.key) && !deletedInFetch.contains($0.value) }
+            // One that arrives can be the parent of another, so ask until nothing is left to ask for.
+            var asked = Set(orphans.map(\.recordID.recordName))
+            while true {
+                var ready: [String] = []
+                for (name, parent) in waiting where !asked.contains(name) {
+                    if await isHere(parent) { ready.append(name) }
+                }
+                guard !ready.isEmpty else { break }
+                asked.formUnion(ready)
+                await fetchAgain(ready, waiting: &waiting)
+            }
+            if waiting != stored {
+                let new = waiting
+                try await database.writer.write { db in
+                    // Only what changed here: others may have been added meanwhile.
+                    var all = try Self.waitingRecords(db)
+                    for name in Set(stored.keys).union(new.keys) where stored[name] != new[name] { all[name] = new[name] }
+                    try Self.setWaitingRecords(db, all)
+                }
+            }
+            let kept = Set(orphans.map(\.recordID))
+            deferredRecords.removeAll { kept.contains($0.recordID) }
+            deletedInFetch = []
+        } catch {
+            // They stay deferred, which keeps the token back, so they are fetched again
+            // after a relaunch.
+            Self.log.error("couldn't store the waiting records: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    private func fetchAgain(_ names: [String], waiting: inout [String: String]) async {
+        for start in stride(from: 0, to: names.count, by: 200) {
+            let ids = names[start..<min(start + 200, names.count)].map(recordID)
+            guard let found = try? await fetchRecords(ids) else { return } // tried again at the next sync
+            for (id, record) in found {
+                if let record { await applyRemoteRecord(record) }
+                // Still not stored: keep the name, or it would be lost after a relaunch.
+                let isLeft = (deferredRecords + failedRecords).contains { $0.recordID == id }
+                waiting[id.recordName] = isLeft ? record.flatMap(Self.parent) : nil
+                deferredRecords.removeAll { $0.recordID == id }
+            }
+        }
+    }
+
+    private func isHere(_ recordName: String) async -> Bool {
+        let tables = [("vault-", "vault"), ("item-", "item"), ("attach-", "attachment")]
+        guard let (prefix, table) = tables.first(where: { recordName.hasPrefix($0.0) }) else { return false }
+        let id = String(recordName.dropFirst(prefix.count))
+        return (try? await database.writer.read { db in
+            try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM \(table) WHERE id = ?)", arguments: [id])
+        }) ?? nil ?? false
+    }
+
+    /// Whether this device deleted the record, or the vault or item it belongs to,
+    /// and iCloud hasn't heard yet. The deletion stands; something another device
+    /// added to a deleted vault goes with it.
+    private func isDeletedHere(_ record: CKRecord) async throws -> Bool {
+        let name = record.recordID.recordName
+        let parent = Self.parent(of: record)
+        let restored = record["trashedAt"] == nil ? record["updatedAt"] as? Date : nil
+        let (deleted, revived) = try await database.writer.write { db -> (Bool, [String]) in
+            if let restored, let revived = try AppDatabase.cancelPurge(db, recordName: name, restored: restored) {
+                var waiting = try Self.waitingRecords(db)
+                for file in revived where file != name { waiting[file] = name }
+                try Self.setWaitingRecords(db, waiting)
+                return (false, revived)
+            }
+            return (try Self.isDeleted(db, name: name, parent: parent), [])
+        }
+        engine?.state.remove(pendingRecordZoneChanges: revived.map { .deleteRecord(recordID($0)) })
+        if deleted { engine?.state.add(pendingRecordZoneChanges: [.deleteRecord(record.recordID)]) }
+        return deleted
+    }
+
+    private static func isDeleted(_ db: Database, name: String, parent: String?) throws -> Bool {
+        if try AppDatabase.hasTombstone(db, name) { return true }
+        guard let parent, try AppDatabase.hasTombstone(db, parent) else { return false }
+        // Moved out of the vault before it was deleted: not part of the deletion.
+        if let id = name.dropPrefixOrNil("item-"), try ItemRecord.exists(db, key: id) { return false }
+        try AppDatabase.addTombstones(db, [name])
+        return true
+    }
+
     func applyRemoteRecord(_ record: CKRecord) async {
         do {
+            if try await isDeletedHere(record) { return }
             switch record.recordType {
             case "Account":
                 guard let incoming = RecordCoder.accountKeyRecord(from: record) else { return }
+                guard await !isForeignAccount(record) else {
+                    await haltForAccountConflict()
+                    return
+                }
+                if await hasUnpushedAccountChange() {
+                    // This device changed the password or recovery code and hasn't
+                    // pushed it yet. Adopting the server's copy would silently
+                    // bring the old password back, so keep ours and push it on
+                    // top of the server's etag.
+                    await noteAccountEtag(record)
+                    if await accountNeedsPush() {
+                        engine?.state.add(pendingRecordZoneChanges: [.saveRecord(recordID("account"))])
+                    }
+                    return
+                }
                 // Adopt on bootstrap, or a password change that re-wrapped the
                 // master key. The prior key material is backed up first so an
                 // unauthenticated/rolled-back record can't lock the user out.
                 try await database.adoptRemoteAccount(incoming)
                 // Remember the server's etag + that we now match it, so we don't
                 // try to re-insert this account record.
-                await noteAccountSynced(systemFields: record)
+                await noteAccountSynced(record)
 
             case "Vault":
-                guard let vault = RecordCoder.vaultRecord(from: record) else { return }
+                guard var incoming = RecordCoder.vaultRecord(from: record) else { return }
+                incoming.ckSystemFields = RecordCoder.archiveSystemFields(record)
+                let vault = incoming
                 try await database.writer.write { db in
-                    try vault.save(db)
+                    if let local = try VaultRecord.fetchOne(db, key: vault.id), local.syncState == "pending",
+                       (local.updatedAt ?? .distantPast) > (vault.updatedAt ?? .distantPast) {
+                        // The local rename wins and stays pending. Keep the server's
+                        // etag so the next push updates its record.
+                        try db.execute(
+                            sql: "UPDATE vault SET ckSystemFields = ? WHERE id = ?",
+                            arguments: [vault.ckSystemFields, vault.id]
+                        )
+                    } else {
+                        try vault.save(db)
+                    }
                 }
 
             case "Item":
@@ -352,9 +838,10 @@ extension SyncEngine: CKSyncEngineDelegate {
                 let systemFields = RecordCoder.archiveSystemFields(record)
                 try await database.writer.write { db in
                     if let local = try ItemRecord.fetchOne(db, key: incoming.id) {
-                        if local.syncState == "pending" && local.updatedAt > incoming.updatedAt {
+                        let intoDeletedVault = try AppDatabase.hasTombstone(db, "vault-\(incoming.vaultId)")
+                        if intoDeletedVault || (local.syncState == "pending" && local.updatedAt > incoming.updatedAt) {
                             // Local wins; remote payload preserved as history.
-                            var version = ItemVersionRecord(
+                            let version = ItemVersionRecord(
                                 id: nil,
                                 itemId: incoming.id,
                                 versionNumber: incoming.contentVersion,
@@ -365,12 +852,12 @@ extension SyncEngine: CKSyncEngineDelegate {
                             try version.insert(db)
                             // Keep local pending so it pushes over the top.
                             try db.execute(
-                                sql: "UPDATE item SET ckSystemFields = ? WHERE id = ?",
+                                sql: "UPDATE item SET ckSystemFields = ?, syncState = 'pending' WHERE id = ?",
                                 arguments: [systemFields, incoming.id]
                             )
                         } else {
                             if local.encDetails != incoming.encDetails {
-                                var version = ItemVersionRecord(
+                                let version = ItemVersionRecord(
                                     id: nil,
                                     itemId: local.id,
                                     versionNumber: local.contentVersion,
@@ -395,13 +882,13 @@ extension SyncEngine: CKSyncEngineDelegate {
 
             case "Attachment":
                 guard let attachment = RecordCoder.attachmentRecord(from: record) else { return }
-                if let asset = record["asset"] as? CKAsset, let sourceURL = asset.fileURL {
-                    let dest = try attachmentFileURL(attachment.id)
+                let dest = try attachmentFileURL(attachment.id)
+                if let source = (record["asset"] as? CKAsset)?.fileURL, let data = try? Data(contentsOf: source) {
                     try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if FileManager.default.fileExists(atPath: dest.path) {
-                        try FileManager.default.removeItem(at: dest)
-                    }
-                    try FileManager.default.copyItem(at: sourceURL, to: dest)
+                    try data.write(to: dest, options: .atomic)
+                } else if !FileManager.default.fileExists(atPath: dest.path) {
+                    deferredRecords.append(record) // of no use without its file, so asked for again
+                    return
                 }
                 try await database.writer.write { db in
                     var record = attachment
@@ -415,33 +902,129 @@ extension SyncEngine: CKSyncEngineDelegate {
         } catch let dbError as DatabaseError where dbError.resultCode == .SQLITE_CONSTRAINT {
             deferredRecords.append(record)
         } catch {
-            setStatus(.error(error.localizedDescription))
+            Self.log.error("couldn't store \(record.recordID.recordName, privacy: .public): \(String(describing: error), privacy: .public)")
+            failedRecords.append(record)
         }
     }
 
     func applyRemoteDeletion(_ recordID: CKRecord.ID) async {
+        do {
+            try await deleteLocally(recordID)
+        } catch {
+            Self.log.error("couldn't delete \(recordID.recordName, privacy: .public): \(String(describing: error), privacy: .public)")
+            failedDeletions.insert(recordID)
+        }
+        await requeueIfPending(recordID)
+    }
+
+    private func deleteLocally(_ recordID: CKRecord.ID) async throws {
         let name = recordID.recordName
-        try? await database.writer.write { db in
+        try await database.delete { db in
+            var files: [String] = []
             if let id = name.dropPrefixOrNil("item-") {
-                _ = try ItemRecord.deleteOne(db, key: id)
+                let state = try ItemRecord.fetchOne(db, key: id).map { $0.trashedAt == nil ? $0.syncState : "trashed" }
+                if state == "pending" {
+                    // An edit iCloud hasn't seen is worth more than the deletion,
+                    // unless the item was in the trash here too.
+                    try db.execute(sql: "UPDATE item SET ckSystemFields = NULL WHERE id = ?", arguments: [id])
+                } else if state != nil {
+                    files = try AppDatabase.deleteItems(db, ids: [id])
+                }
             } else if let id = name.dropPrefixOrNil("vault-") {
-                _ = try VaultRecord.deleteOne(db, key: id)
+                if try VaultRecord.exists(db, key: id), try VaultRecord.fetchCount(db) == 1 {
+                    // Two devices each deleted a different one of the last two vaults.
+                    // There must always be one, so it comes back, without its items.
+                    try db.execute(sql: "UPDATE vault SET syncState = 'pending', ckSystemFields = NULL WHERE id = ?", arguments: [id])
+                    return []
+                }
+                // Leaves tombstones for its contents: this device may have uploaded
+                // items that the deleting one never knew about.
+                files = try AppDatabase.deleteVault(db, id: id)
             } else if let id = name.dropPrefixOrNil("attach-") {
-                _ = try AttachmentRecord.deleteOne(db, key: id)
+                // History isn't synced, so an older version here may still need the
+                // file. `AttachmentStore.removeDropped` decides once unlocked.
+                try db.execute(
+                    sql: "UPDATE attachment SET syncState = ? WHERE id = ?", arguments: [AttachmentRecord.dropped, id])
             }
+            try db.execute(sql: "DELETE FROM tombstone WHERE recordName = ?", arguments: [name])
+            return files
         }
     }
 
-    func markSynced(recordName: String) async {
-        try? await database.writer.write { db in
-            if let id = recordName.dropPrefixOrNil("item-") {
-                try db.execute(sql: "UPDATE item SET syncState = 'synced' WHERE id = ? AND syncState = 'pending'", arguments: [id])
-            } else if let id = recordName.dropPrefixOrNil("vault-") {
-                try db.execute(sql: "UPDATE vault SET syncState = 'synced' WHERE id = ?", arguments: [id])
-            } else if let id = recordName.dropPrefixOrNil("attach-") {
-                try db.execute(sql: "UPDATE attachment SET syncState = 'synced' WHERE id = ?", arguments: [id])
+    /// Records that CloudKit accepted `record`: keeps the new etag, and marks the
+    /// row synced unless it changed again while the save was in flight.
+    func markSynced(_ record: CKRecord) async {
+        let recordName = record.recordID.recordName
+        let systemFields = RecordCoder.archiveSystemFields(record)
+        if let id = recordName.dropPrefixOrNil("item-") {
+            // Every item change bumps `updatedAt`. Dates are stored to the
+            // millisecond, so compare with that much tolerance.
+            let sent = record["updatedAt"] as? Date
+            try? await database.writer.write { db in
+                guard var item = try ItemRecord.fetchOne(db, key: id) else { return }
+                item.ckSystemFields = systemFields
+                if sent.map({ abs(item.updatedAt.timeIntervalSince($0)) < 0.001 }) ?? true {
+                    item.syncState = "synced"
+                }
+                try item.update(db)
+            }
+        } else if let id = recordName.dropPrefixOrNil("vault-") {
+            let sent = record["encAttributes"] as? Data
+            try? await database.writer.write { db in
+                guard var vault = try VaultRecord.fetchOne(db, key: id) else { return }
+                vault.ckSystemFields = systemFields
+                if sent == nil || vault.encAttributes == sent { vault.syncState = "synced" }
+                try vault.update(db)
+            }
+        } else if let id = recordName.dropPrefixOrNil("attach-") {
+            try? await database.writer.write { db in
+                try db.execute(sql: "UPDATE attachment SET syncState = 'synced' WHERE id = ? AND syncState = 'pending'", arguments: [id])
             }
         }
+        await requeueIfPending(record.recordID)
+    }
+
+    /// The table and row ID behind a vault or item record, the two that carry an etag.
+    private static func etagRow(_ recordName: String) -> (table: String, id: String)? {
+        if let id = recordName.dropPrefixOrNil("item-") { return ("item", id) }
+        if let id = recordName.dropPrefixOrNil("vault-") { return ("vault", id) }
+        return nil
+    }
+
+    private func requeueIfPending(_ recordID: CKRecord.ID) async {
+        guard let (table, id) = Self.etagRow(recordID.recordName) else { return }
+        let state = try? await database.writer.read { db in
+            try String.fetchOne(db, sql: "SELECT syncState FROM \(table) WHERE id = ?", arguments: [id])
+        }
+        if state == "pending" {
+            engine?.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
+        }
+    }
+
+    /// The server no longer has this record, so its etag would fail every save.
+    func forgetEtag(_ recordID: CKRecord.ID) async {
+        if recordID.recordName == "account" {
+            try? await database.removeSyncMetaValues(keys: [Self.accountSystemFieldsKey])
+        }
+        guard let (table, id) = Self.etagRow(recordID.recordName) else { return }
+        try? await database.writer.write { db in
+            try db.execute(sql: "UPDATE \(table) SET ckSystemFields = NULL WHERE id = ?", arguments: [id])
+        }
+    }
+
+    /// Uploads a row whose record is gone from the server as a new one, if the row is
+    /// still here.
+    func recreate(_ recordID: CKRecord.ID) async {
+        await forgetEtag(recordID)
+        await requeueIfPending(recordID)
+    }
+
+    func noteUploadProblem(_ error: CKError) {
+        // CKSyncEngine tries these again by itself.
+        let passing: [CKError.Code] = [
+            .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .requestRateLimited, .notAuthenticated, .operationCancelled]
+        if passing.contains(error.code) { return }
+        uploadProblem = error.code == .quotaExceeded ? "iCloud storage is full" : error.localizedDescription
     }
 
     func handleSaveFailure(_ failure: CKSyncEngine.Event.SentRecordZoneChanges.FailedRecordSave, syncEngine: CKSyncEngine) async {
@@ -451,34 +1034,38 @@ extension SyncEngine: CKSyncEngineDelegate {
             guard let serverRecord = failure.error.serverRecord else { return }
             // Re-apply LWW against the server copy, then retry on top of it.
             await applyRemoteRecord(serverRecord)
-            if failure.record.recordType == "Item",
-               let id = failure.record.recordID.recordName.dropPrefixOrNil("item-") {
-                let stillPending = (try? await database.writer.read { db in
-                    try String.fetchOne(db, sql: "SELECT syncState FROM item WHERE id = ?", arguments: [id])
-                }) == "pending"
-                if stillPending {
-                    try? await database.writer.write { db in
-                        try db.execute(
-                            sql: "UPDATE item SET ckSystemFields = ? WHERE id = ?",
-                            arguments: [RecordCoder.archiveSystemFields(serverRecord), id]
-                        )
-                    }
-                    syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(failure.record.recordID)])
+            // An account save either re-queued itself above, was superseded by the
+            // server's copy, or halted sync. Never retry it blindly.
+            // An attachment never changes, so the server's copy is the same file.
+            if ["Account", "Attachment"].contains(failure.record.recordType) { return }
+            if let (table, id) = Self.etagRow(failure.record.recordID.recordName) {
+                // Retry only if the local version won, on top of the server's etag
+                // (even if its copy couldn't be applied, or we'd conflict forever).
+                let systemFields = RecordCoder.archiveSystemFields(serverRecord)
+                try? await database.writer.write { db in
+                    try db.execute(
+                        sql: "UPDATE \(table) SET ckSystemFields = ? WHERE id = ? AND syncState = 'pending'",
+                        arguments: [systemFields, id]
+                    )
                 }
-            } else {
-                syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(failure.record.recordID)])
+                await requeueIfPending(failure.record.recordID)
+                return
             }
+            syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(failure.record.recordID)])
 
         case .zoneNotFound:
+            await forgetEtag(failure.record.recordID)
             syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
             syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(failure.record.recordID)])
 
         case .unknownItem:
-            // Record deleted server-side while we tried to update it; re-create.
+            // Vaults and items: see `.sentRecordZoneChanges`.
+            if Self.etagRow(failure.record.recordID.recordName) != nil { return }
+            await forgetEtag(failure.record.recordID)
             syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(failure.record.recordID)])
 
         default:
-            setStatus(.error(failure.error.localizedDescription))
+            noteUploadProblem(failure.error)
         }
     }
 }

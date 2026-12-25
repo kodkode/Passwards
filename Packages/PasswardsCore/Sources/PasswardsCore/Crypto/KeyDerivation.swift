@@ -11,6 +11,9 @@ import CommonCrypto
 public enum KeyDerivation {
     public static let defaultIterations = 650_000
     public static let saltLength = 16
+    /// The count comes from a backup's readable header or from iCloud. Outside this range
+    /// the record is damaged, or made to keep the app computing forever.
+    static let allowedIterations = 1...10_000_000
 
     /// Derives the Account Unlock Key.
     /// - Parameters:
@@ -63,6 +66,7 @@ public enum KeyDerivation {
     }
 
     static func pbkdf2SHA256(password: Data, salt: Data, iterations: Int, outputByteCount: Int) throws -> Data {
+        guard allowedIterations.contains(iterations) else { throw CryptoError.keyDerivationFailed }
         var output = Data(count: outputByteCount)
         let status = output.withUnsafeMutableBytes { outBytes in
             salt.withUnsafeBytes { saltBytes in

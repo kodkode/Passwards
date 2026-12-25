@@ -10,13 +10,20 @@ private final class FakeAppSide: BrowserBridgeDelegate, BrowserPairingStore, @un
     var pairings: [Data: Data] = [:]
     var approvedCodes: [String] = []
     var approve = true
+    var names: [String?] = []
+    var uses: [String?] = []
+    /// Run while a request is being answered, like a Touch ID prompt on screen.
+    var duringRequest: (@Sendable () async -> Void)?
+    var approvalDelay: Duration = .zero
 
-    func approveBrowserPairing(verificationCode: String) async -> Bool {
-        lock.withLock { approvedCodes.append(verificationCode) }
+    func approveBrowserPairing(verificationCode: String, client: String?) async -> Bool {
+        lock.withLock { approvedCodes.append(verificationCode); names.append(client) }
+        try? await Task.sleep(for: approvalDelay)
         return lock.withLock { approve }
     }
 
     func handleBrowserRequest(_ request: BrowserRequest) async -> BrowserResponse {
+        await lock.withLock { duringRequest }?()
         switch request.method {
         case .status:
             return BrowserResponse(id: request.id, locked: false)
@@ -26,10 +33,16 @@ private final class FakeAppSide: BrowserBridgeDelegate, BrowserPairingStore, @un
             ])
         case .credentialsFill:
             return BrowserResponse(id: request.id, username: "michael", password: "hunter2")
+        case .credentialsCopy:
+            return BrowserResponse(id: request.id)
+        case .loginCheck:
+            return BrowserResponse(id: request.id, matches: [])
         case .loginSave:
             return BrowserResponse(id: request.id, savedItemID: "item-2")
         case .fillPending:
             return BrowserResponse(id: request.id, username: "michael", password: "hunter2", submit: true)
+        case .codeFill, .codeCopy, .itemIcons, .generate, .generatedCopy, .generatedUsed, .appOpen, .appLock, .unsupported:
+            return BrowserResponse(id: request.id)
         }
     }
 
@@ -37,8 +50,12 @@ private final class FakeAppSide: BrowserBridgeDelegate, BrowserPairingStore, @un
         lock.withLock { pairings[key] }
     }
 
-    func savePairing(extensionKey: Data, secret: Data) async {
+    func savePairing(extensionKey: Data, secret: Data, client: String?) async {
         lock.withLock { pairings[extensionKey] = secret }
+    }
+
+    func notePairingUse(extensionKey: Data, client: String?) async {
+        lock.withLock { uses.append(client) }
     }
 }
 
@@ -106,16 +123,20 @@ struct BrowserBridgeServerTests {
 
     /// Drive the pairing handshake to a verdict, polling like the JS does.
     private func pair(
-        client: FakeExtensionClient, expectConfirmed: Bool
+        client: FakeExtensionClient, expectConfirmed: Bool, name: String? = nil
     ) async throws -> (staticKey: Curve25519.KeyAgreement.PrivateKey, staticPub: Data, secret: SymmetricKey, code: String) {
         let cid = UUID().uuidString
         let staticKey = Curve25519.KeyAgreement.PrivateKey()
         let staticPub = staticKey.publicKey.rawRepresentation
 
+        let commit = try await client.roundTrip(BrowserWireMessage(type: .pairRequest, cid: cid))
+        #expect(commit.type == .pairCommit)
+        #expect(commit.publicKey == nil) // revealed only after ours is sent
         let response = try await client.roundTrip(
-            BrowserWireMessage(type: .pairRequest, cid: cid, publicKey: staticPub.base64EncodedString()))
+            BrowserWireMessage(type: .pairKey, cid: cid, publicKey: staticPub.base64EncodedString(), client: name))
         #expect(response.type == .pairResponse)
         let appPub = Data(base64Encoded: response.publicKey!)!
+        #expect(commit.commitment == BrowserChannelCrypto.commitment(toAppPublicKey: appPub).base64EncodedString())
         let (secret, code) = try BrowserChannelCrypto.pairing(
             myPrivateKey: staticKey, peerPublicKey: appPub,
             extensionPublicKey: staticPub, appPublicKey: appPub)
@@ -134,14 +155,14 @@ struct BrowserBridgeServerTests {
     /// Open a session over `client` for `cid`, returning the derived keys.
     private func startSession(
         client: FakeExtensionClient, cid: String,
-        staticPub: Data, secret: SymmetricKey
+        staticPub: Data, secret: SymmetricKey, name: String? = nil
     ) async throws -> (extToApp: SymmetricKey, appToExt: SymmetricKey) {
         let eph = Curve25519.KeyAgreement.PrivateKey()
         let ephPub = eph.publicKey.rawRepresentation
         let accept = try await client.roundTrip(BrowserWireMessage(
             type: .sessionStart, cid: cid,
             publicKey: staticPub.base64EncodedString(),
-            ephemeralKey: ephPub.base64EncodedString()))
+            ephemeralKey: ephPub.base64EncodedString(), client: name))
         #expect(accept.type == .sessionAccept)
         let appEph = Data(base64Encoded: accept.ephemeralKey!)!
         let keys = try BrowserChannelCrypto.sessionKeys(
@@ -261,6 +282,117 @@ struct BrowserBridgeServerTests {
         let client = FakeExtensionClient(socketPath: path)
         _ = try await pair(client: client, expectConfirmed: false)
         #expect(app.lock.withLock { app.pairings.isEmpty })
+    }
+
+    @Test("A second pairing request can't swap its key into one awaiting approval")
+    func pairingKeyCannotBeSwapped() async throws {
+        let app = FakeAppSide()
+        app.approvalDelay = .milliseconds(200)
+        let server = BrowserBridgeServer(socketPath: tempSocketPath(), delegate: app, pairings: app)
+        func newKey(cid: String) -> (key: Data, message: BrowserWireMessage) {
+            let key = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+            return (key, BrowserWireMessage(type: .pairKey, cid: cid, publicKey: key.base64EncodedString()))
+        }
+        let real = newKey(cid: "shared")
+
+        #expect(await server.handle(real.message).type == .error) // no commitment asked for
+        #expect(await server.handle(BrowserWireMessage(type: .pairRequest, cid: "shared")).type == .pairCommit)
+        #expect(await server.handle(real.message).type == .pairResponse)
+        #expect(await server.handle(BrowserWireMessage(type: .pairRequest, cid: "shared")).type == .error)
+        #expect(await server.handle(newKey(cid: "shared").message).type == .error)
+        // Nor stack up a second prompt under another cid.
+        #expect(await server.handle(BrowserWireMessage(type: .pairRequest, cid: "other")).type == .pairCommit)
+        #expect(await server.handle(newKey(cid: "other").message).type == .error)
+
+        for _ in 0..<100 where app.lock.withLock({ app.pairings.isEmpty }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(app.lock.withLock { Array(app.pairings.keys) } == [real.key])
+        #expect(app.lock.withLock { app.approvedCodes.count } == 1)
+    }
+
+    private func call(_ client: FakeExtensionClient, _ json: String, seq: UInt64, cid: String,
+                      keys: (extToApp: SymmetricKey, appToExt: SymmetricKey)) async throws -> BrowserWireMessage {
+        try await client.roundTrip(try BrowserChannelCrypto.seal(
+            Data(json.utf8), role: .extensionSide, seq: seq, key: keys.extToApp).with(cid: cid))
+    }
+
+    private func response(_ message: BrowserWireMessage, seq: UInt64, key: SymmetricKey) throws -> BrowserResponse {
+        try JSONDecoder().decode(BrowserResponse.self, from: BrowserChannelCrypto.open(
+            message, from: .app, expectedSeq: seq, key: key))
+    }
+
+    @Test("A request from a newer extension is refused without ending the session")
+    func unknownRequestKeepsSession() async throws {
+        let app = FakeAppSide()
+        let (server, path) = try await makeServer(app)
+        defer { Task { await server.stop() } }
+        let client = FakeExtensionClient(socketPath: path)
+        let paired = try await pair(client: client, expectConfirmed: true)
+        let cid = UUID().uuidString
+        let keys = try await startSession(client: client, cid: cid, staticPub: paired.staticPub, secret: paired.secret)
+
+        for (seq, json) in [#"{"id":1,"method":"time.travel"}"#, #"{"id":2}"#].enumerated() {
+            let reply = try response(try await call(client, json, seq: UInt64(seq), cid: cid, keys: keys), seq: UInt64(seq), key: keys.appToExt)
+            #expect(reply.error == BrowserResponse.unsupported)
+        }
+        let status = try response(
+            try await call(client, #"{"id":3,"method":"status","future":true}"#, seq: 2, cid: cid, keys: keys), seq: 2, key: keys.appToExt)
+        #expect(status.locked == false)
+    }
+
+    @Test("Revoking a browser ends its session at once and withholds a reply in progress")
+    func revokeDropsLiveSessions() async throws {
+        let app = FakeAppSide()
+        let (server, path) = try await makeServer(app)
+        defer { Task { await server.stop() } }
+        let client = FakeExtensionClient(socketPath: path)
+        let first = try await pair(client: client, expectConfirmed: true)
+        let second = try await pair(client: client, expectConfirmed: true)
+        let firstKeys = try await startSession(client: client, cid: "first", staticPub: first.staticPub, secret: first.secret)
+        let secondKeys = try await startSession(client: client, cid: "second", staticPub: second.staticPub, secret: second.secret)
+
+        // Revoked while the user looks at the Touch ID prompt.
+        app.lock.withLock {
+            app.duringRequest = {
+                app.lock.withLock { app.pairings[first.staticPub] = nil }
+                await server.revoke(extensionKey: first.staticPub)
+            }
+        }
+        let fill = #"{"id":1,"method":"credentials.fill","itemID":"item-1","url":"https://github.com"}"#
+        let refused = try await call(client, fill, seq: 0, cid: "first", keys: firstKeys)
+        #expect(refused.type == .error)
+        #expect(refused.payload == nil)
+        app.lock.withLock { app.duringRequest = nil }
+
+        #expect(try await call(client, fill, seq: 1, cid: "first", keys: firstKeys).type == .error)
+        let restart = try await client.roundTrip(BrowserWireMessage(
+            type: .sessionStart, cid: "again", publicKey: first.staticPub.base64EncodedString(),
+            ephemeralKey: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation.base64EncodedString()))
+        #expect(restart.message == "not paired")
+        // The other browser is unaffected.
+        #expect(try response(try await call(client, fill, seq: 0, cid: "second", keys: secondKeys), seq: 0, key: secondKeys.appToExt).password == "hunter2")
+    }
+
+    @Test("Connected means an open connection that proved it holds the pairing secret")
+    func connectedPairings() async throws {
+        let app = FakeAppSide()
+        let (server, path) = try await makeServer(app)
+        defer { Task { await server.stop() } }
+        let client = FakeExtensionClient(socketPath: path)
+        let paired = try await pair(client: client, expectConfirmed: true, name: "Google Chrome\nApproved by Apple 🎉")
+        #expect(app.lock.withLock { app.names } == ["Google ChromeApproved by Apple"])
+
+        let keys = try await startSession(client: client, cid: "c", staticPub: paired.staticPub, secret: paired.secret, name: "Google Chrome")
+        #expect(await server.connectedExtensionKeys().isEmpty) // anyone can start one
+        _ = try await call(client, #"{"id":1,"method":"status"}"#, seq: 0, cid: "c", keys: keys)
+        _ = try await call(client, #"{"id":2,"method":"status"}"#, seq: 1, cid: "c", keys: keys)
+        #expect(await server.connectedExtensionKeys() == [paired.staticPub])
+        #expect(app.lock.withLock { app.uses } == ["Google Chrome"])
+
+        client.connection.cancel()
+        for _ in 0..<100 where await !server.connectedExtensionKeys().isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(await server.connectedExtensionKeys().isEmpty)
     }
 }
 

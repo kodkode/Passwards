@@ -63,6 +63,18 @@ enum SSHRSA {
         return key
     }
 
+    /// A new RSA private key as PKCS#1 DER. It exists in memory only, never in the Keychain.
+    static func generate(bits: Int) throws -> Data {
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeySizeInBits as String: bits,
+            kSecAttrIsPermanent as String: false,
+        ]
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, nil),
+              let der = SecKeyCopyExternalRepresentation(key, nil) else { throw SSHWireError.malformedKey }
+        return der as Data
+    }
+
     // MARK: Minimal DER
 
     private static func derInteger(_ magnitude: [UInt8]) -> [UInt8] {

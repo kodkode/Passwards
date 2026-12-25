@@ -226,35 +226,206 @@ struct CSVTests {
         #expect(reimported.items[0].details.notes == "line1\nline2")
     }
 
-    @Test func csvNeutralizesFormulaInjection() {
-        #expect(Exporters.neutralizeFormula("=1+1") == "'=1+1")
-        #expect(Exporters.neutralizeFormula("+44") == "'+44")
-        #expect(Exporters.neutralizeFormula("-2") == "'-2")
-        #expect(Exporters.neutralizeFormula("@SUM(A1)") == "'@SUM(A1)")
-        #expect(Exporters.neutralizeFormula("\tx") == "'\tx")
-        #expect(Exporters.neutralizeFormula("normal") == "normal")
-        #expect(Exporters.neutralizeFormula("a=b") == "a=b")   // only a leading trigger counts
-
-        // End to end: a malicious title is neutralized in the exported CSV.
+    /// Replaces an earlier rule that put an apostrophe before =, +, - and @. That
+    /// protected spreadsheets but stored wrong passwords on import. The values are
+    /// now exact, and the export dialog warns about them instead.
+    @Test func csvKeepsFormulaLikeValuesAndFlagsThem() throws {
         var item = VaultItem(vaultID: "v")
         item.overview = ItemOverview(title: "=HYPERLINK(\"http://evil\")", category: .login)
         item.details = ItemDetails(sections: [ItemSection(fields: [
             ItemField(label: "password", kind: .concealed, value: "@cmd|'/c calc'", purpose: .password),
         ])])
-        let csv = String(decoding: Exporters.csv(items: [item]), as: UTF8.self)
-        #expect(csv.contains("'=HYPERLINK"))
-        #expect(csv.contains("'@cmd"))
+        let back = try #require(try CSVImporter().importCSV(data: Exporters.csv(items: [item])).items.first)
+        #expect(back.overview.title == item.overview.title)
+        #expect(back.details.firstField(withPurpose: .password)?.value == "@cmd|'/c calc'")
+
+        #expect(Exporters.looksLikeFormula(item))
+        item.overview.title = "a=b"
+        #expect(Exporters.looksLikeFormula(item)) // the password still does
+        item.details.sections[0].fields[0].value = "plain-1"
+        #expect(!Exporters.looksLikeFormula(item))
+    }
+
+    @Test(arguments: ["=1+1", "+44", "-x", "@a", " padded ", "\ttab", "q\"uote", "a,b;c", "two\nlines", "cr\r\nlf", "'", "é\"\u{301}", "🔑\"", "'=x"])
+    func csvRoundTripIsExact(value: String) throws {
+        for category in [PasswardsCore.Category.login, .password] {
+            var item = VaultItem(vaultID: "v")
+            item.overview = ItemOverview(title: value, urls: ["https://a.com/?q=1,2", "https://b.com"], tags: ["one", "a;b", "c,d"],
+                                         isFavorite: true, isArchived: true, category: category)
+            item.details = ItemDetails(sections: [ItemSection(fields: [
+                ItemField(label: "username", kind: .text, value: value, purpose: .username),
+                ItemField(label: "password", kind: .concealed, value: value, purpose: .password),
+                ItemField(label: "one-time password", kind: .otp, value: "otpauth://totp/a?secret=JBSWY3DPEHPK3PXP"),
+            ])], notes: value)
+            let back = try #require(try CSVImporter().importCSV(data: Exporters.csv(items: [item])).items.first)
+            #expect(back.overview == item.overview)
+            #expect(back.details.notes == value)
+            #expect(back.details.firstField(withPurpose: .username)?.value == value)
+            #expect(back.details.firstField(withPurpose: .password)?.value == value)
+            #expect(back.details.firstField(ofKind: .otp)?.value == "otpauth://totp/a?secret=JBSWY3DPEHPK3PXP")
+        }
+    }
+
+    @Test func singleTagWithACommaSurvives() throws {
+        var item = VaultItem(vaultID: "v", overview: ItemOverview(title: "x", tags: ["a, b"]))
+        item.details = ItemDetails(sections: [ItemSection(fields: [ItemField(label: "password", kind: .concealed, value: "p", purpose: .password)])])
+        #expect(try CSVImporter().importCSV(data: Exporters.csv(items: [item])).items.first?.overview.tags == ["a, b"])
+    }
+
+    // MARK: Files from spreadsheets
+
+    @Test func byteOrderMarkDoesNotHideTheFirstColumn() throws {
+        let data = Data([0xEF, 0xBB, 0xBF]) + Data("title,password\nGitHub,pw".utf8)
+        #expect(try CSVImporter().importCSV(data: data).items.first?.overview.title == "GitHub")
+        let utf16 = try #require("title\tpassword\nGitHub\tpw".data(using: .utf16))
+        #expect(try CSVImporter().importCSV(data: utf16).items.first?.overview.title == "GitHub")
+    }
+
+    @Test func semicolonsAndWindowsText() throws {
+        let data = try #require("title;password\r\nCafé;é,1".data(using: .windowsCP1252))
+        let item = try #require(try CSVImporter().importCSV(data: data).items.first)
+        #expect(item.overview.title == "Café")
+        #expect(item.details.firstField(withPurpose: .password)?.value == "é,1")
+    }
+
+    @Test func openQuoteIsAnErrorNotOneHugeRow() {
+        #expect(throws: ImportError.unfinishedQuote) {
+            _ = try CSVImporter().importCSV(data: Data("title,password\nA,\"open\nB,2".utf8))
+        }
+    }
+
+    @Test func emptyRowsAreReported() throws {
+        let result = try CSVImporter().importCSV(data: Data("title,password\nA,1\n,\nB,2".utf8))
+        #expect(result.items.count == 2)
+        #expect(result.issues.map(\.item) == ["Row 3"])
+    }
+
+    // MARK: Other apps
+
+    private func only(_ csv: String) throws -> VaultItem {
+        let result = try CSVImporter().importCSV(data: Data(csv.utf8))
+        #expect(result.items.count == 1)
+        return try #require(result.items.first)
+    }
+
+    @Test func appleStyle() throws {
+        let item = try only("Title,URL,Username,Password,Notes,OTPAuth\nSite (me),https://s.com/,me,pw,hi,otpauth://totp/x?secret=ABC")
+        #expect(item.overview.title == "Site (me)")
+        #expect(item.overview.urls == ["https://s.com/"])
+        #expect(item.details.notes == "hi")
+        #expect(item.details.firstField(ofKind: .otp) != nil)
+    }
+
+    @Test func firefoxStyle() throws {
+        let item = try only("""
+        "url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged"
+        "https://www.example.com","me","pw",,"https://www.example.com","{abc}","1600000000000","1700000000000","1650000000000"
+        """)
+        #expect(item.overview.title == "example.com")
+        #expect(item.createdAt == Date(timeIntervalSince1970: 1_600_000_000))
+        #expect(item.updatedAt == Date(timeIntervalSince1970: 1_650_000_000))
+        #expect(item.details.sections.count == 1) // no bookkeeping fields
+    }
+
+    @Test func lastPassStyle() throws {
+        let result = try CSVImporter().importCSV(data: Data("""
+        url,username,password,totp,extra,name,grouping,fav
+        https://a.com,me,pw,,,A,Work,1
+        http://sn,,,,"NoteType:Server
+        Hostname:h",My Note,,0
+        http://,x,y,,,No Site,,0
+        """.utf8))
+        #expect(result.items.map(\.overview.category) == [.login, .secureNote, .login])
+        #expect(result.items[0].overview.tags == ["Work"])
+        #expect(result.items[0].overview.isFavorite)
+        #expect(result.items[1].details.notes == "NoteType:Server\nHostname:h")
+        #expect(result.items[2].overview.urls.isEmpty)
+    }
+
+    @Test func dashlaneStyle() throws {
+        let item = try only("username,username2,username3,title,password,note,url,category,otpUrl\nme,alt@x.com,,Site,pw,n,https://s.com,Work,otpauth://totp/a?secret=ABC")
+        #expect(item.overview.tags == ["Work"])
+        #expect(item.details.sections.last?.fields.map(\.label) == ["username2"])
+        #expect(item.details.firstField(ofKind: .otp) != nil)
+        #expect(try only("title,note\nWifi,secret text").overview.category == .secureNote)
+    }
+
+    @Test func keePassStyle() throws {
+        let item = try only("""
+        "Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"
+        "Root/Bank","A","me","pw","https://a.com","n","","0","2023-01-02T03:04:05Z","2020-01-02T03:04:05Z"
+        """)
+        #expect(item.overview.tags == ["Root/Bank"])
+        #expect(item.createdAt < item.updatedAt)
+        #expect(try only("\"Account\",\"Login Name\",\"Password\",\"Web Site\",\"Comments\"\n\"A\",\"me\",\"pw\",\"https://a.com\",\"c\"").details.notes == "c")
+    }
+
+    @Test func bitwardenCSVExtras() throws {
+        let item = try only("""
+        folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+        Work,1,login,A,,"PIN: 1234
+        city: Haifa",0,"https://a.com,https://b.com/x,y",me,pw,
+        """)
+        #expect(item.overview.urls == ["https://a.com", "https://b.com/x,y"])
+        #expect(item.details.sections.last?.fields.map(\.value) == ["1234", "Haifa"])
+        #expect(item.details.sections.last?.fields.first?.kind == .concealed)
+    }
+
+    @Test func columnsCanBeChosenByHand() throws {
+        let table = try CSVTable(data: Data("a,b,c\nSite,me,pw".utf8))
+        #expect(!CSVImporter.isUsable(CSVImporter.columns(for: table.headers)))
+        let item = try #require(CSVImporter().items(from: table, columns: [.title, .username, .password]).items.first)
+        #expect(item.details.firstField(withPurpose: .password)?.value == "pw")
+        #expect(table.withoutHeaders.rows.count == 2)
+        // Unknown columns are kept unless the user says otherwise.
+        #expect(CSVImporter.columns(for: ["title", "password", "shoe size"]) == [.title, .password, .extraField])
+    }
+
+    @Test("A kind given to a second column doesn't make the first one's values disappear")
+    func columnRolesMove() throws {
+        var columns: [CSVColumn] = [.title, .password, .extraField, .ignore]
+        CSVImporter.assign(.password, to: 2, in: &columns)
+        #expect(columns == [.title, .extraField, .password, .ignore])
+        CSVImporter.assign(.ignore, to: 0, in: &columns)
+        #expect(columns == [.ignore, .extraField, .password, .ignore])
+        CSVImporter.assign(.extraField, to: 0, in: &columns)
+        #expect(columns == [.extraField, .extraField, .password, .ignore])
+    }
+
+    @Test("A row with more values than columns is imported and reported")
+    func rowWithTooManyValues() throws {
+        let result = try CSVImporter().importCSV(data: Data("title,username,password\nA,me,one,two\nB,me,pw,,".utf8))
+        #expect(result.items.count == 2)
+        #expect(result.issues.map(\.item) == ["Row 2: A"])
+        #expect(result.issues.map(\.kind) == [.incomplete])
+    }
+
+    @Test func firstRowWithoutHeadersIsExact() throws {
+        let table = try CSVTable(data: Data("A,\" pw \"\nB,x".utf8)).withoutHeaders
+        let items = CSVImporter().items(from: table, columns: [.title, .password]).items
+        #expect(items.map { $0.details.firstField(withPurpose: .password)?.value } == [" pw ", "x"])
     }
 
     @Test func jsonExportStructure() throws {
         var item = VaultItem(vaultID: "v")
         item.overview = ItemOverview(title: "Anything", category: .passport)
         item.details = ItemDetails(sections: CategoryTemplates.template(for: .passport))
-        let data = try Exporters.json(items: [item], vaultNames: ["v": "Personal"])
+        let vault = Vault(id: "v", attributes: VaultAttributes(name: "Personal"))
+        let data = try Exporters.json(vaults: [ExportedVault(vault: vault, items: [item])])
         let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         #expect(decoded?["format"] as? String == "passwards-export")
         let vaults = decoded?["vaults"] as? [[String: Any]]
         #expect(vaults?.first?["name"] as? String == "Personal")
         #expect((vaults?.first?["items"] as? [[String: Any]])?.count == 1)
+    }
+
+    @Test("The apostrophe our earlier exports put before a formula is taken away again, only in those files")
+    func guardedExport() throws {
+        let rows = "\n'=a,me,'=abc1,,https://a.com,'-n,\nb,me,'abc,,,,"
+        func passwords(_ header: String) throws -> [String?] {
+            try CSVImporter().importCSV(data: Data((header + rows).utf8)).items.map { $0.details.firstField(withPurpose: .password)?.value }
+        }
+        #expect(try passwords("Title,Username,Password,OTPAuth,URL,Notes,Tags") == ["=abc1", "'abc"])
+        #expect(try passwords("Title,Username,Password,OTPAuth,URL,Notes,Labels") == ["'=abc1", "'abc"])
     }
 }

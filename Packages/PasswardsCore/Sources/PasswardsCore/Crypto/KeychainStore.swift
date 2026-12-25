@@ -7,6 +7,7 @@ public enum KeychainStore {
 
     public static func saveSecretKey(_ key: SecretKey, accountID: String) throws {
         let data = Data(key.formatted.utf8)
+        if TestMode.isOn { return TestKeychain.save(data, service: service, account: accountID) }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -28,6 +29,10 @@ public enum KeychainStore {
     }
 
     public static func loadSecretKey(accountID: String) -> SecretKey? {
+        if TestMode.isOn {
+            return TestKeychain.load(service: service, account: accountID)
+                .flatMap { SecretKey(parsing: String(decoding: $0, as: UTF8.self)) }
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -43,6 +48,7 @@ public enum KeychainStore {
     }
 
     public static func deleteSecretKey(accountID: String) {
+        if TestMode.isOn { return TestKeychain.delete(service: service, account: accountID) }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -51,9 +57,23 @@ public enum KeychainStore {
         SecItemDelete(query as CFDictionary)
     }
 
+    /// Every account's Secret Key, for when it isn't known which account was here.
+    public static func deleteAllSecretKeys() { deleteAll(service: service) }
+
+    public static func deleteAll(service: String) {
+        if TestMode.isOn { return TestKeychain.deleteAll(service: service) }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ]
+        // The Mac's older keychain removes one item per call.
+        for _ in 0..<100 where SecItemDelete(query as CFDictionary) != errSecSuccess { return }
+    }
+
     // MARK: Generic blob storage (used for the biometric-wrapped master key)
 
     public static func saveBlob(_ data: Data, service: String, account: String) throws {
+        if TestMode.isOn { return TestKeychain.save(data, service: service, account: account) }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -74,6 +94,7 @@ public enum KeychainStore {
     }
 
     public static func loadBlob(service: String, account: String) -> Data? {
+        if TestMode.isOn { return TestKeychain.load(service: service, account: account) }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -87,6 +108,7 @@ public enum KeychainStore {
     }
 
     public static func deleteBlob(service: String, account: String) {
+        if TestMode.isOn { return TestKeychain.delete(service: service, account: account) }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

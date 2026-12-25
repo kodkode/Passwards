@@ -1,117 +1,154 @@
 import Foundation
 import ZIPFoundation
 
-/// Imports 1Password's .1pux export format (a ZIP containing `export.data`
-/// JSON). Maps 1Password categories, fields, tags, favorites, and password
-/// history onto the native model. File attachments inside the archive are
-/// imported when present.
+/// Imports 1Password's .1pux export format (a ZIP with an `export.data` JSON and a
+/// `files` folder). Format: https://support.1password.com/1pux-format/
 public struct OnePuxImporter: Sendable {
-    public struct ImportedVault: Sendable {
-        public var name: String
-        public var items: [VaultItem]   // vaultID left empty; assigned on insert
-        public var attachmentFiles: [String: Data] = [:]  // attachment field UUID → file data
-    }
+    public typealias ImportError = PasswardsCore.ImportError
 
-    public struct Summary: Sendable {
-        public var vaults: [ImportedVault]
-        public var itemCount: Int { vaults.reduce(0) { $0 + $1.items.count } }
-        public var skippedItems: Int
-    }
+    /// Our own exports also carry this file: an exact copy in our JSON format, for
+    /// what 1PUX has no place for (custom icons, field order, field purposes).
+    static let exactCopyName = "passwards.json"
 
-    /// Decompression-bomb / resource-exhaustion guards for untrusted archives.
-    /// A `.1pux` is an ordinary ZIP, so a few-MB file can declare or deflate to
-    /// gigabytes; every extracted entry is bounded and the running total capped.
-    /// Configurable so tests can drive the limits with small inputs; production
-    /// defaults are generous enough for any real export.
+    /// Guards against a small archive that unpacks to gigabytes. Attached files are
+    /// only unpacked one at a time, while they are being encrypted.
     let maxExportDataSize: Int
     let maxAttachmentSize: Int
-    let maxTotalUncompressed: Int
     let maxFileEntries: Int
 
     public init(
         maxExportDataSize: Int = 256 * 1024 * 1024,
-        maxAttachmentSize: Int = 50 * 1024 * 1024,
-        maxTotalUncompressed: Int = 512 * 1024 * 1024,
+        maxAttachmentSize: Int = AttachmentStore.maxFileSize,
         maxFileEntries: Int = 10_000
     ) {
         self.maxExportDataSize = maxExportDataSize
         self.maxAttachmentSize = maxAttachmentSize
-        self.maxTotalUncompressed = maxTotalUncompressed
         self.maxFileEntries = maxFileEntries
     }
 
-    public func importArchive(at url: URL) throws -> Summary {
-        let archive = try Archive(url: url, accessMode: .read)
-        guard let entry = archive["export.data"] else {
-            throw ImportError.missingExportData
+    public func importArchive(at url: URL) throws -> ImportBatch {
+        let archive: Archive
+        do { archive = try Archive(url: url, accessMode: .read) } catch { throw ImportError.malformed }
+        var files = ArchivedFiles(maxSize: maxAttachmentSize)
+        for entry in archive where entry.type == .file && entry.path.hasPrefix("files/") {
+            files.add(entry, in: url)
+            guard files.count <= maxFileEntries else { throw ImportError.archiveTooLarge }
         }
-        let jsonData = try extractBounded(entry, from: archive, limit: maxExportDataSize)
-        var totalExtracted = jsonData.count
 
-        // Stash archived files for attachment import: files/<documentId>__<name>
-        var files: [String: Data] = [:]
-        var fileCount = 0
-        for entry in archive where entry.path.hasPrefix("files/") {
-            fileCount += 1
-            guard fileCount <= maxFileEntries else { throw ImportError.archiveTooLarge }
-            // A single unreadable/oversized attachment is skipped (best-effort,
-            // as before) — but the bound still prevents it exhausting memory.
-            guard let data = try? extractBounded(entry, from: archive, limit: maxAttachmentSize) else { continue }
-            totalExtracted += data.count
-            guard totalExtracted <= maxTotalUncompressed else { throw ImportError.archiveTooLarge }
-            files[String(entry.path.dropFirst("files/".count))] = data
+        if let exact = archive[Self.exactCopyName] {
+            do {
+                return try JSONImporter.passwards(try Self.extract(exact, from: archive, limit: maxExportDataSize), files: files)
+            } catch ImportError.malformed {} // use the standard part instead
         }
-        return try parse(jsonData: jsonData, files: files)
+
+        guard let entry = archive["export.data"] else { throw ImportError.missingExportData }
+        return try parse(jsonData: try Self.extract(entry, from: archive, limit: maxExportDataSize), files: files)
     }
 
-    /// Extracts one entry fully into memory, refusing to allocate more than
-    /// `limit` bytes. The up-front `uncompressedSize` check is a cheap early-out;
-    /// the running check inside the consumer is the real backstop against an
-    /// archive that lies about its declared size (a decompression bomb).
-    private func extractBounded(_ entry: Entry, from archive: Archive, limit: Int) throws -> Data {
+    /// Unpacks one entry into memory, but never more than `limit` bytes, whatever
+    /// size the archive claims. Throws if the contents are damaged.
+    static func extract(_ entry: Entry, from archive: Archive, limit: Int) throws -> Data {
         guard entry.uncompressedSize <= UInt64(limit) else { throw ImportError.archiveTooLarge }
         var data = Data()
-        _ = try archive.extract(entry) { chunk in
+        let checksum = try archive.extract(entry) { chunk in
             guard data.count + chunk.count <= limit else { throw ImportError.archiveTooLarge }
             data.append(chunk)
         }
+        guard checksum == entry.checksum else { throw ImportError.malformed }
         return data
     }
 
-    public enum ImportError: Error {
-        case missingExportData
-        case malformed
-        case archiveTooLarge
+    // MARK: Attached files
+
+    /// The archive's `files` folder. Names are `<documentId>__<file name>`.
+    struct ArchivedFiles {
+        enum Problem: Error {
+            case missing
+            case tooLarge(UInt64, limit: Int)
+
+            func reason(_ name: String) -> String {
+                switch self {
+                case .missing: "“\(name)” is missing from the export."
+                case .tooLarge(let size, let limit):
+                    "“\(name)” was left out: it is \(Self.megabytes(size)), and the limit is \(Self.megabytes(UInt64(limit)))."
+                }
+            }
+
+            private static func megabytes(_ bytes: UInt64) -> String {
+                Int64(clamping: bytes).formatted(.byteCount(style: .memory))
+            }
+        }
+
+        let maxSize: Int
+        private(set) var count = 0
+        private var byDocument: [String: (file: ImportedFile, size: UInt64)] = [:]
+        private var unused: Set<String> = []
+
+        init(maxSize: Int = .max) { self.maxSize = maxSize }
+
+        mutating func add(_ entry: Entry, in archive: URL) {
+            let name = String(entry.path.dropFirst("files/".count))
+            let id = String(name.prefix { $0 != "_" })
+            guard !id.isEmpty else { return }
+            count += 1
+            byDocument[id] = (ImportedFile(name: name, archive: archive, path: entry.path), entry.uncompressedSize)
+            unused.insert(id)
+        }
+
+        mutating func take(id: String) -> Result<ImportedFile, Problem> {
+            guard let found = byDocument[id] else { return .failure(.missing) }
+            unused.remove(id)
+            guard found.size <= UInt64(maxSize) else { return .failure(.tooLarge(found.size, limit: maxSize)) }
+            return .success(found.file)
+        }
+
+        var unusedCount: Int { unused.count }
     }
 
-    func parse(jsonData: Data, files: [String: Data] = [:]) throws -> Summary {
-        guard let root = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
-              let accounts = root["accounts"] as? [[String: Any]] else {
-            throw ImportError.malformed
-        }
-        var vaults: [ImportedVault] = []
-        var skipped = 0
+    // MARK: Contents
+
+    func parse(jsonData: Data, files: ArchivedFiles = ArchivedFiles()) throws -> ImportBatch {
+        guard let root = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any],
+              let accounts = root["accounts"] as? [[String: Any]] else { throw ImportError.malformed }
+        var batch = ImportBatch()
+        var files = files
 
         for account in accounts {
             for vaultDict in account["vaults"] as? [[String: Any]] ?? [] {
-                let attrs = vaultDict["attrs"] as? [String: Any]
-                var vault = ImportedVault(name: attrs?["name"] as? String ?? "Imported", items: [])
-                for itemDict in vaultDict["items"] as? [[String: Any]] ?? [] {
-                    // Some 1pux exports nest under "item".
-                    let item = (itemDict["item"] as? [String: Any]) ?? itemDict
-                    if let converted = convertItem(item, files: files, into: &vault) {
-                        vault.items.append(converted)
-                    } else {
-                        skipped += 1
+                var vault = ImportedVault(attributes: Self.attributes(vaultDict["attrs"] as? [String: Any] ?? [:]))
+                for (index, entry) in (vaultDict["items"] as? [[String: Any]] ?? []).enumerated() {
+                    try Task.checkCancellation()
+                    // Some exports put each item inside an "item" object.
+                    let source = entry["item"] as? [String: Any] ?? entry
+                    guard let overview = source["overview"] as? [String: Any] else {
+                        batch.issues.append(ImportIssue(.skipped, item: "Item \(index + 1) in \(vault.name)", reason: "This item couldn’t be read."))
+                        continue
                     }
+                    var converter = ItemConverter(source: source, overviewSource: overview, files: files)
+                    let item = converter.convert()
+                    files = converter.files
+                    batch.issues += converter.issues
+                    vault.items.append(item)
+                    if !converter.attached.isEmpty { vault.files[item.id, default: [:]].merge(converter.attached) { $1 } }
                 }
-                vaults.append(vault)
+                batch.vaults.append(vault)
             }
         }
-        return Summary(vaults: vaults, skippedItems: skipped)
+        if files.unusedCount > 0 {
+            batch.issues.append(ImportIssue(.incomplete, item: "Other files", reason:
+                "\(files.unusedCount == 1 ? "1 file in the export doesn’t" : "\(files.unusedCount) files in the export don’t") belong to an item (custom icons, for example), so they were left out."))
+        }
+        return batch
     }
 
-    static let categoryMap: [String: Category] = [
+    private static func attributes(_ source: [String: Any]) -> VaultAttributes {
+        let name = source["name"] as? String ?? ""
+        let description = source["desc"] as? String ?? ""
+        return VaultAttributes(name: name.isEmpty ? "Imported" : name, symbolName: "tray.and.arrow.down.fill", colorToken: "purple",
+                               description: description.isEmpty ? nil : description)
+    }
+
+    static let categories: [String: Category] = [
         "001": .login, "002": .creditCard, "003": .secureNote, "004": .identity,
         "005": .password, "006": .document, "100": .softwareLicense,
         "101": .bankAccount, "102": .database, "103": .driverLicense,
@@ -121,171 +158,186 @@ public struct OnePuxImporter: Sendable {
         "113": .medicalRecord, "114": .sshKey, "115": .cryptoWallet,
     ]
 
-    private func convertItem(_ dict: [String: Any], files: [String: Data], into vault: inout ImportedVault) -> VaultItem? {
-        guard let overviewDict = dict["overview"] as? [String: Any] else { return nil }
-        let detailsDict = dict["details"] as? [String: Any] ?? [:]
-        let categoryUuid = dict["categoryUuid"] as? String ?? "001"
-        let category = Self.categoryMap[categoryUuid] ?? .login
-        let state = dict["state"] as? String
+    /// 1PUX dates are in seconds; ours are "YYYY-MM-DD".
+    static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX") // not the user's calendar
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+}
 
-        var overview = ItemOverview(category: category)
-        overview.title = overviewDict["title"] as? String ?? "Untitled"
-        overview.subtitle = overviewDict["subtitle"] as? String ?? ""
-        var urls: [String] = []
-        if let url = overviewDict["url"] as? String, !url.isEmpty { urls.append(url) }
-        for entry in overviewDict["urls"] as? [[String: Any]] ?? [] {
-            if let url = entry["url"] as? String, !urls.contains(url) { urls.append(url) }
+/// Converts one 1PUX item.
+private struct ItemConverter {
+    let source: [String: Any]
+    let overviewSource: [String: Any]
+    var files: OnePuxImporter.ArchivedFiles
+    var issues: [ImportIssue] = []
+    var attached: [UUID: ImportedFile] = [:]
+    private var title = ""
+
+    init(source: [String: Any], overviewSource: [String: Any], files: OnePuxImporter.ArchivedFiles) {
+        self.source = source
+        self.overviewSource = overviewSource
+        self.files = files
+    }
+
+    private mutating func lost(_ reason: String) {
+        issues.append(ImportIssue(.incomplete, item: title, reason: reason))
+    }
+
+    mutating func convert() -> VaultItem {
+        let details = source["details"] as? [String: Any] ?? [:]
+        let state = source["state"] as? String
+        var item = VaultItem(id: source["uuid"] as? String ?? UUID().uuidString, vaultID: "")
+
+        title = overviewSource["title"] as? String ?? ""
+        if title.isEmpty { title = "Untitled" }
+        item.overview.title = title
+        let type = source["categoryUuid"] as? String ?? "001"
+        item.overview.category = OnePuxImporter.categories[type] ?? .login
+        if OnePuxImporter.categories[type] == nil { lost("This kind of item is unknown, so it came across as a login.") }
+        item.overview.tags = overviewSource["tags"] as? [String] ?? []
+        item.overview.isFavorite = (source["favIndex"] as? Int ?? 0) > 0
+        item.overview.isArchived = state == "archived"
+        if let created = (source["createdAt"] as? TimeInterval).flatMap(StoredDate.fromTimestamp) { item.createdAt = created }
+        if let updated = (source["updatedAt"] as? TimeInterval).flatMap(StoredDate.fromTimestamp) { item.updatedAt = updated }
+        if state == "trashed" { item.markDeleted(&issues) }
+
+        // Username and password, then whatever else a login form had.
+        var main = ItemSection(), form = ItemSection(title: "Web Form")
+        for field in details["loginFields"] as? [[String: Any]] ?? [] {
+            guard let value = field["value"] as? String, !value.isEmpty else { continue }
+            switch field["designation"] as? String {
+            case "username": main.fields.append(ItemField(label: "username", kind: .text, value: value, purpose: .username))
+            case "password": main.fields.append(ItemField(label: "password", kind: .concealed, value: value, purpose: .password))
+            default:
+                let name = field["name"] as? String ?? ""
+                form.fields.append(ItemField(label: name.isEmpty ? "field" : name, kind: field["fieldType"] as? String == "P" ? .concealed : .text, value: value))
+            }
         }
-        overview.urls = urls
-        overview.tags = overviewDict["tags"] as? [String] ?? []
-        overview.isFavorite = (dict["favIndex"] as? Int ?? 0) > 0
-        overview.isArchived = state == "archived"
+        if let password = details["password"] as? String, !password.isEmpty {
+            main.fields.append(ItemField(label: "password", kind: .concealed, value: password, purpose: .password))
+        }
+
+        // The item's own file: in "documentAttributes", or in "file" next to the details.
+        let document = details["documentAttributes"] as? [String: Any]
+            ?? (source["file"] as? [String: Any])?["attrs"] as? [String: Any]
+        if let document, let field = file(document) { main.fields.append(field) }
 
         var sections: [ItemSection] = []
+        for source in details["sections"] as? [[String: Any]] ?? [] {
+            let fields = (source["fields"] as? [[String: Any]] ?? []).flatMap { convertField($0) }
+            if !fields.isEmpty { sections.append(ItemSection(title: source["title"] as? String ?? "", fields: fields)) }
+        }
+        // An untitled first section belongs with the username and password.
+        if !main.fields.isEmpty, sections.first?.title.isEmpty == true { main.fields += sections.removeFirst().fields }
+        if !main.fields.isEmpty { sections.insert(main, at: 0) }
 
-        // Login fields (username/password/otp on Login & Password categories)
-        var loginSection = ItemSection()
-        for field in detailsDict["loginFields"] as? [[String: Any]] ?? [] {
-            guard let value = field["value"] as? String, !value.isEmpty else { continue }
-            let designation = field["designation"] as? String
-            let name = field["name"] as? String ?? designation ?? "field"
-            switch designation {
-            case "username":
-                loginSection.fields.append(ItemField(label: "username", kind: .text, value: value, purpose: .username))
-            case "password":
-                loginSection.fields.append(ItemField(label: "password", kind: .concealed, value: value, purpose: .password))
-            default:
-                let type = field["fieldType"] as? String
-                loginSection.fields.append(ItemField(label: name, kind: type == "P" ? .concealed : .text, value: value))
-            }
+        // Websites live outside the fields. Many items repeat one as a field.
+        var websites: [(label: String, url: String)] = (overviewSource["urls"] as? [[String: Any]] ?? []).compactMap { entry in
+            (entry["url"] as? String).map { (entry["label"] as? String ?? "", $0) }
         }
-        if !urls.isEmpty && category == .login {
-            for url in urls {
-                loginSection.fields.append(ItemField(label: "website", kind: .url, value: url))
-            }
+        if let url = overviewSource["url"] as? String, !websites.contains(where: { $0.url == url }) { websites.insert(("", url), at: 0) }
+        var known = Set(sections.flatMap(\.fields).filter { $0.kind == .url }.map(\.value))
+        let urlFields = websites.compactMap { website in
+            !website.url.isEmpty && known.insert(website.url).inserted
+                ? ItemField(label: website.label.isEmpty ? "website" : website.label, kind: .url, value: website.url) : nil
         }
-        if !loginSection.fields.isEmpty {
-            sections.append(loginSection)
+        if !urlFields.isEmpty {
+            if sections.first?.title.isEmpty == true { sections[0].fields += urlFields } else { sections.insert(ItemSection(fields: urlFields), at: 0) }
         }
+        if !form.fields.isEmpty { sections.append(form) }
 
-        // Generic sections
-        for sectionDict in detailsDict["sections"] as? [[String: Any]] ?? [] {
-            var section = ItemSection(title: sectionDict["title"] as? String ?? "")
-            for fieldDict in sectionDict["fields"] as? [[String: Any]] ?? [] {
-                if let field = convertField(fieldDict, files: files, into: &vault) {
-                    section.fields.append(field)
-                }
-            }
-            if !section.fields.isEmpty {
-                sections.append(section)
-            }
-        }
-
-        // Standalone password category value
-        if category == .password, let password = detailsDict["password"] as? String, !password.isEmpty {
-            sections.insert(ItemSection(fields: [
-                ItemField(label: "password", kind: .concealed, value: password, purpose: .password)
-            ]), at: 0)
-        }
-
-        var details = ItemDetails(sections: sections)
-        details.notes = detailsDict["notesPlain"] as? String ?? ""
-        for entry in detailsDict["passwordHistory"] as? [[String: Any]] ?? [] {
+        item.details.sections = sections
+        item.details.assignPurposes(for: item.overview.category)
+        item.details.notes = details["notesPlain"] as? String ?? ""
+        for (index, entry) in (details["passwordHistory"] as? [[String: Any]] ?? []).enumerated() {
             guard let value = entry["value"] as? String else { continue }
-            let time = entry["time"] as? TimeInterval ?? 0
-            details.passwordHistory.append(PasswordHistoryEntry(value: value, replacedAt: Date(timeIntervalSince1970: time)))
+            // Without a time, any distinct one keeps the entries apart in the list.
+            let time = (entry["time"] as? TimeInterval).flatMap(StoredDate.fromTimestamp)
+            item.details.passwordHistory.append(PasswordHistoryEntry(
+                value: value, replacedAt: time ?? item.createdAt.addingTimeInterval(Double(index))))
         }
-
-        var item = VaultItem(vaultID: "")
-        item.overview = overview
-        item.details = details
-        if let created = dict["createdAt"] as? TimeInterval, created > 0 {
-            item.createdAt = Date(timeIntervalSince1970: created)
-        }
-        if let updated = dict["updatedAt"] as? TimeInterval, updated > 0 {
-            item.updatedAt = Date(timeIntervalSince1970: updated)
-        }
-        if state == "trashed" {
-            item.trashedAt = Date()
-        }
+        item.overview.urls = sections.flatMap(\.fields).filter { $0.kind == .url }.map(\.value)
         return item
     }
 
-    private func convertField(_ dict: [String: Any], files: [String: Data], into vault: inout ImportedVault) -> ItemField? {
-        let title = dict["title"] as? String ?? ""
-        guard let value = dict["value"] as? [String: Any], let valueKey = value.keys.first else { return nil }
-        let raw = value[valueKey]
+    private mutating func file(_ attributes: [String: Any]) -> ItemField? {
+        guard let id = attributes["documentId"] as? String else { return nil }
+        let name = attributes["fileName"] as? String ?? "file"
+        switch files.take(id: id) {
+        case .success(let file):
+            let field = ItemField(label: name, kind: .file)
+            attached[field.id] = ImportedFile(name: name, archive: file.archive, path: file.path)
+            return field
+        case .failure(let problem):
+            lost(problem.reason(name))
+            return nil
+        }
+    }
 
-        func stringValue() -> String {
-            (raw as? String) ?? (raw as? NSNumber)?.stringValue ?? ""
+    private mutating func convertField(_ source: [String: Any]) -> [ItemField] {
+        let title = source["title"] as? String ?? ""
+        guard let holder = source["value"] as? [String: Any], let (key, raw) = holder.first, !(raw is NSNull) else { return [] }
+        let object = raw as? [String: Any]
+        let text = (raw as? String) ?? (raw as? NSNumber)?.stringValue ?? ""
+
+        func field(_ fallback: String, _ kind: FieldKind, _ value: String, purpose: FieldPurpose? = nil) -> [ItemField] {
+            value.isEmpty ? [] : [ItemField(label: title.isEmpty ? fallback : title, kind: kind, value: value, purpose: purpose)]
         }
 
-        switch valueKey {
-        case "string":
-            let v = stringValue()
-            return v.isEmpty ? nil : ItemField(label: title.isEmpty ? "text" : title, kind: .text, value: v)
-        case "concealed":
-            let v = stringValue()
-            return v.isEmpty ? nil : ItemField(label: title.isEmpty ? "password" : title, kind: .concealed, value: v)
-        case "totp":
-            let v = stringValue()
-            return v.isEmpty ? nil : ItemField(label: title.isEmpty ? "one-time password" : title, kind: .otp, value: v)
-        case "url":
-            let v = stringValue()
-            return v.isEmpty ? nil : ItemField(label: title.isEmpty ? "website" : title, kind: .url, value: v)
-        case "phone":
-            let v = stringValue()
-            return v.isEmpty ? nil : ItemField(label: title.isEmpty ? "phone" : title, kind: .phone, value: v)
-        case "email":
-            var v = stringValue()
-            if let obj = raw as? [String: Any] {
-                v = obj["email_address"] as? String ?? ""
-            }
-            return v.isEmpty ? nil : ItemField(label: title.isEmpty ? "email" : title, kind: .email, value: v)
+        switch key {
+        case "concealed": return field("password", .concealed, text)
+        case "totp": return field("one-time password", .otp, text)
+        case "url": return field("website", .url, text)
+        case "phone": return field("phone", .phone, text)
+        case "email": return field("email", .email, object?["email_address"] as? String ?? text)
+        case "creditCardNumber": return field("number", .concealed, text, purpose: .password)
+        case "reference": return field("linked item", .linkedItem, text)
         case "date":
-            guard let timestamp = raw as? TimeInterval else { return nil }
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd"
-            formatter.timeZone = TimeZone(identifier: "UTC")
-            return ItemField(label: title.isEmpty ? "date" : title, kind: .date,
-                             value: formatter.string(from: Date(timeIntervalSince1970: timestamp)))
+            guard let seconds = raw as? TimeInterval, abs(seconds) < 100_000_000_000 else { return field("date", .text, text) }
+            return field("date", .date, OnePuxImporter.dateFormatter.string(from: Date(timeIntervalSince1970: seconds)))
         case "monthYear":
-            guard let number = raw as? Int, number > 0 else { return nil }
-            let year = number / 100
-            let month = number % 100
-            return ItemField(label: title.isEmpty ? "month/year" : title, kind: .monthYear,
-                             value: String(format: "%04d-%02d", year, month))
+            guard let number = raw as? Int, number > 0 else { return [] }
+            return field("month/year", .monthYear, String(format: "%04d-%02d", number / 100, number % 100))
         case "address":
-            guard let obj = raw as? [String: Any] else { return nil }
-            let parts = ["street", "city", "state", "zip", "country"]
-                .compactMap { obj[$0] as? String }
-                .filter { !$0.isEmpty }
-            return parts.isEmpty ? nil : ItemField(label: title.isEmpty ? "address" : title, kind: .address, value: parts.joined(separator: "\n"))
+            let parts = ["street", "city", "state", "zip", "country"].compactMap { object?[$0] as? String }.filter { !$0.isEmpty }
+            return field("address", .address, parts.joined(separator: "\n"))
         case "file":
-            guard let obj = raw as? [String: Any],
-                  let documentId = obj["documentId"] as? String,
-                  let fileName = obj["fileName"] as? String else { return nil }
-            // Archive stores files as files/<documentId>__<fileName>
-            let fieldID = UUID()
-            if let data = files["\(documentId)__\(fileName)"] ?? files.first(where: { $0.key.hasPrefix(documentId) })?.value {
-                vault.attachmentFiles[fieldID.uuidString] = data
-            }
-            return ItemField(id: fieldID, label: fileName, kind: .file, value: "")
+            return object.flatMap { file($0) }.map { [$0] } ?? []
         case "sshKey":
-            guard let obj = raw as? [String: Any], let privateKey = obj["privateKey"] as? String else { return nil }
-            return ItemField(label: title.isEmpty ? "private key" : title, kind: .sshKey, value: privateKey, purpose: .password)
-        case "menu", "gender", "cctype":
-            let v = stringValue()
-            return v.isEmpty ? nil : ItemField(label: title, kind: .text, value: v)
-        case "creditCardNumber":
-            let v = stringValue()
-            return v.isEmpty ? nil : ItemField(label: title.isEmpty ? "number" : title, kind: .concealed, value: v, purpose: .password)
-        case "reference":
-            let v = stringValue()
-            return v.isEmpty ? nil : ItemField(label: title.isEmpty ? "linked item" : title, kind: .linkedItem, value: v)
-        default:
-            let v = stringValue()
-            return v.isEmpty ? nil : ItemField(label: title.isEmpty ? valueKey : title, kind: .text, value: v)
+            let metadata = object?["metadata"] as? [String: Any] ?? [:]
+            let type = metadata["keyType"] as? String ?? (metadata["keyType"] as? [String: Any])?["t"] as? String ?? ""
+            return field("private key", .sshKey, object?["privateKey"] as? String ?? text, purpose: .password)
+                + [("public key", metadata["publicKey"] as? String ?? ""), ("fingerprint", metadata["fingerprint"] as? String ?? ""), ("key type", type)]
+                .filter { !$0.1.isEmpty }.map { ItemField(label: $0.0, kind: .text, value: $0.1) }
+        case "ssoLogin":
+            return field("sign in with", .signInWith, object?["provider"] as? String ?? text)
+        default: // string, menu, gender, creditCardType, and types added later
+            if object != nil || raw is [Any] {
+                lost("The field “\(title.isEmpty ? key : title)” has a type Passwards doesn’t know.")
+                return []
+            }
+            return field(key == "string" ? "text" : key, .text, text)
+        }
+    }
+}
+
+extension ItemDetails {
+    /// Marks the fields that act as username and password, going by the names in
+    /// the category's template. Imports don't say which they are, and without it
+    /// the item has no subtitle and Watchtower can't check its password.
+    mutating func assignPurposes(for category: Category) {
+        for template in CategoryTemplates.template(for: category).flatMap(\.fields) {
+            guard let purpose = template.purpose, firstField(withPurpose: purpose) == nil else { continue }
+            for s in sections.indices {
+                if let f = sections[s].fields.firstIndex(where: { $0.purpose == nil && $0.label.lowercased() == template.label.lowercased() }) {
+                    sections[s].fields[f].purpose = purpose
+                    break
+                }
+            }
         }
     }
 }

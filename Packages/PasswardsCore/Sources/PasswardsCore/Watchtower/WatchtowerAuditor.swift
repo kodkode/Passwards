@@ -1,177 +1,202 @@
 import Foundation
-import CryptoKit
 
-/// The Watchtower security audit, mirroring 1Password's checks. All checks run
-/// locally except `vulnerablePasswords`, which uses the HIBP k-anonymity range
-/// API (only the first 5 SHA-1 hex chars ever leave the device).
-public enum WatchtowerCheck: String, Sendable, CaseIterable, Identifiable, Codable {
-    case vulnerablePasswords
-    case reusedPasswords
-    case weakPasswords
-    case unsecuredWebsites
-    case twoFactorAvailable
-    case expiringItems
-    case duplicateItems
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
+extension Category {
+    /// Whether the primary secret is a password someone chose or generated. In the
+    /// other categories it's a number, key or phrase that can't be changed at will,
+    /// so rating it is pointless and none of it may go to the breach service.
+    public var holdsPassword: Bool {
         switch self {
-        case .vulnerablePasswords: "Vulnerable Passwords"
-        case .reusedPasswords: "Reused Passwords"
-        case .weakPasswords: "Weak Passwords"
-        case .unsecuredWebsites: "Unsecured Websites"
-        case .twoFactorAvailable: "Two-Factor Authentication"
-        case .expiringItems: "Expiring Items"
-        case .duplicateItems: "Duplicate Items"
+        case .login, .password, .server, .database, .emailAccount, .wirelessRouter: true
+        default: false
         }
-    }
-
-    public var explanation: String {
-        switch self {
-        case .vulnerablePasswords: "These passwords appeared in known data breaches. Change them now."
-        case .reusedPasswords: "The same password is used by more than one item."
-        case .weakPasswords: "These passwords are easy to guess."
-        case .unsecuredWebsites: "These websites use http:// — change to https:// if the site supports it."
-        case .twoFactorAvailable: "These sites support two-factor authentication, but no one-time password is saved."
-        case .expiringItems: "These items have expired or expire within 60 days."
-        case .duplicateItems: "These items appear to be duplicates of each other."
-        }
-    }
-
-    /// Severity bucket for card coloring: 0 red, 1 orange, 2 yellow, 3 info.
-    public var severity: Int {
-        switch self {
-        case .vulnerablePasswords: 0
-        case .reusedPasswords: 1
-        case .weakPasswords: 2
-        case .unsecuredWebsites: 2
-        case .twoFactorAvailable: 3
-        case .expiringItems: 3
-        case .duplicateItems: 3
-        }
-    }
-}
-
-public struct WatchtowerReport: Sendable, Equatable {
-    public var flagged: [WatchtowerCheck: Set<String>] = [:]
-    public var generatedAt: Date = .distantPast
-
-    public init() {}
-
-    public func items(for check: WatchtowerCheck) -> Set<String> {
-        flagged[check] ?? []
-    }
-
-    public func checks(for itemID: String) -> [WatchtowerCheck] {
-        WatchtowerCheck.allCases.filter { flagged[$0]?.contains(itemID) ?? false }
-    }
-
-    public var totalIssues: Int {
-        flagged.values.reduce(0) { $0 + $1.count }
     }
 }
 
 public struct WatchtowerAuditor: Sendable {
+    /// nil skips the vulnerable-password check.
     public var hibp: HIBPClient?
+    /// nil skips the compromised-website check.
+    public var sites: SiteBreachClient?
+    public var checks: Set<WatchtowerCheck>
 
-    public init(hibp: HIBPClient? = nil) {
+    public init(hibp: HIBPClient? = nil, sites: SiteBreachClient? = nil,
+                checks: Set<WatchtowerCheck> = Set(WatchtowerCheck.allCases)) {
         self.hibp = hibp
+        self.sites = sites
+        self.checks = checks
     }
 
-    /// Runs all checks over decrypted items (archived and trashed items are
-    /// the caller's responsibility to exclude).
-    public func audit(items: [VaultItem]) async -> WatchtowerReport {
+    /// Runs the checks over decrypted items; archived and trashed ones are skipped.
+    /// Stops asking the network as soon as the surrounding task is cancelled.
+    ///
+    /// The network can be slow, so `local` gets everything found on this Mac first,
+    /// with the network findings of the `previous` report. Those checks stay
+    /// `incomplete` until this run has finished them: an item may be new or changed,
+    /// or a check only just turned on.
+    public func audit(items: [VaultItem], now: Date = Date(), previous: WatchtowerReport? = nil,
+                      local: (@Sendable (WatchtowerReport) async -> Void)? = nil) async -> WatchtowerReport {
         var report = WatchtowerReport()
         let active = items.filter { $0.trashedAt == nil && !$0.overview.isArchived }
 
-        struct PasswordInfo {
-            let itemID: String
-            let password: String
-            let exclusions: Set<String>
-        }
-        let passwords: [PasswordInfo] = active.compactMap { item in
-            guard let password = item.details.firstField(withPurpose: .password)?.value,
-                  !password.isEmpty, item.overview.category != .sshKey else { return nil }
-            return PasswordInfo(itemID: item.id, password: password, exclusions: item.overview.watchtowerExclusions)
+        func flag(_ check: WatchtowerCheck, _ item: VaultItem) {
+            guard checks.contains(check), !item.overview.watchtowerExclusions.contains(check.rawValue) else { return }
+            report.flagged[check, default: []].insert(item.id)
         }
 
-        func flag(_ check: WatchtowerCheck, _ itemID: String, exclusions: Set<String>) {
-            guard !exclusions.contains(check.rawValue) else { return }
-            report.flagged[check, default: []].insert(itemID)
+        let passwords = active.compactMap { item in Self.password(of: item).map { (item: item, password: $0) } }
+
+        for (item, password) in passwords {
+            let score = PasswordStrength.score(password)
+            report.strengths[score, default: []].insert(item.id)
+            if score <= .weak { flag(.weakPasswords, item) }
         }
 
-        // Weak
-        for info in passwords where PasswordStrength.score(info.password) <= .weak {
-            flag(.weakPasswords, info.itemID, exclusions: info.exclusions)
-        }
-
-        // Reused
-        let grouped = Dictionary(grouping: passwords, by: \.password)
-        for (_, group) in grouped where group.count > 1 {
-            for info in group {
-                flag(.reusedPasswords, info.itemID, exclusions: info.exclusions)
-            }
-        }
-
-        // Vulnerable (HIBP) — dedupe identical passwords before hitting the API.
-        if let hibp {
-            var verdictCache: [String: Bool] = [:]
-            for info in passwords {
-                let pwned: Bool
-                if let cached = verdictCache[info.password] {
-                    pwned = cached
-                } else {
-                    pwned = ((try? await hibp.breachCount(password: info.password)) ?? 0) > 0
-                    verdictCache[info.password] = pwned
-                }
-                if pwned {
-                    flag(.vulnerablePasswords, info.itemID, exclusions: info.exclusions)
-                }
-            }
+        for group in Dictionary(grouping: passwords, by: \.password).values where group.count > 1 {
+            group.forEach { flag(.reusedPasswords, $0.item) }
+            report.reusedGroups.append(group.map(\.item.id))
         }
 
         for item in active {
-            let exclusions = item.overview.watchtowerExclusions
+            let websites = item.overview.allWebsites.compactMap(SiteMatcher.webURL)
 
-            // Unsecured websites
-            if item.overview.urls.contains(where: { $0.lowercased().hasPrefix("http://") }) {
-                flag(.unsecuredWebsites, item.id, exclusions: exclusions)
+            if websites.contains(where: { $0.scheme?.lowercased() == "http" && !Self.isLocal($0.host() ?? "") }) {
+                flag(.unsecuredWebsites, item)
             }
-
-            // 2FA available
             if item.overview.category == .login, !item.overview.hasOTP,
-               item.overview.urls.contains(where: { url in
-                   guard let domain = Self.registrableDomain(url) else { return false }
-                   return TwoFADirectory.supportsTOTP(domain: domain)
+               websites.contains(where: { url in
+                   PublicSuffixList.shared.registrableDomain(host: url.host()?.lowercased() ?? "")
+                       .map(TwoFADirectory.supportsTOTP) ?? false
                }) {
-                flag(.twoFactorAvailable, item.id, exclusions: exclusions)
+                flag(.twoFactorAvailable, item)
             }
-
-            // Expiring items
-            if let expiry = Self.earliestExpiry(item.details), expiry < Date().addingTimeInterval(60 * 86_400) {
-                flag(.expiringItems, item.id, exclusions: exclusions)
-            }
-        }
-
-        // Duplicates: same category + domain + username (or same title for
-        // items without URLs).
-        var signatures: [String: [VaultItem]] = [:]
-        for item in active {
-            let domain = item.overview.urls.compactMap(Self.registrableDomain).first ?? item.overview.title.lowercased()
-            guard !domain.isEmpty else { continue }
-            let signature = "\(item.overview.category.rawValue)|\(domain)|\(item.overview.subtitle.lowercased())"
-            signatures[signature, default: []].append(item)
-        }
-        for (_, group) in signatures where group.count > 1 {
-            for item in group {
-                flag(.duplicateItems, item.id, exclusions: item.overview.watchtowerExclusions)
+            if let (expiry, warnFrom) = Self.expiry(of: item), warnFrom <= now {
+                report.expiryDates[item.id] = expiry
+                flag(.expiringItems, item)
             }
         }
 
+        for group in Self.duplicateGroups(in: active) {
+            group.forEach { flag(.duplicateItems, $0) }
+            report.duplicateGroups.append(group.map(\.id))
+        }
+
+        let network: Set<WatchtowerCheck> = checks.intersection([.vulnerablePasswords, .compromisedWebsites])
+        if let local, !network.isEmpty {
+            var early = report
+            let kept = Set(active.map(\.id))
+            for check in network {
+                early.flagged[check] = previous?.items(for: check).intersection(kept)
+                for item in active where item.overview.watchtowerExclusions.contains(check.rawValue) {
+                    early.flagged[check]?.remove(item.id)
+                }
+            }
+            early.siteBreaches = previous?.siteBreaches ?? [:]
+            early.incomplete = network
+            early.score = early.computedScore()
+            early.generatedAt = Date()
+            await local(early)
+        }
+
+        if let hibp, checks.contains(.vulnerablePasswords) {
+            let answer = await hibp.breached(Set(passwords.map(\.password)))
+            for (item, password) in passwords where answer.found.contains(password) { flag(.vulnerablePasswords, item) }
+            if !answer.complete { report.incomplete.insert(.vulnerablePasswords) }
+        }
+
+        if let sites, checks.contains(.compromisedWebsites) {
+            do {
+                let byDomain = Dictionary(grouping: try await sites.breaches(now: now), by: \.domain)
+                for (item, _) in passwords {
+                    let changed = item.details.passwordHistory.map(\.replacedAt).max() ?? item.createdAt
+                    let breaches = item.overview.allWebsites.compactMap { url in
+                        SiteMatcher.webURL(url)?.host()
+                            .flatMap { SiteBreachClient.breach(host: $0.lowercased(), passwordChanged: changed, in: byDomain) }
+                    }
+                    guard let latest = breaches.max(by: { $0.date < $1.date }) else { continue }
+                    report.siteBreaches[item.id] = latest
+                    flag(.compromisedWebsites, item)
+                }
+            } catch {
+                report.incomplete.insert(.compromisedWebsites)
+            }
+        }
+
+        report.score = report.computedScore()
         report.generatedAt = Date()
         return report
     }
+
+    /// The item's password, if it has one worth rating.
+    static func password(of item: VaultItem) -> String? {
+        guard item.overview.category.holdsPassword,
+              let field = item.details.firstField(withPurpose: .password), field.kind != .sshKey, !field.value.isEmpty
+        else { return nil }
+        return field.value
+    }
+
+    /// Routers and other devices at home often have no https to switch to.
+    static func isLocal(_ host: String) -> Bool {
+        let host = host.lowercased()
+        return !host.contains(".") || PublicSuffixList.isIPAddress(host)
+            || ["local", "localhost", "lan", "home", "internal", "arpa"].contains { host.hasSuffix(".\($0)") }
+    }
+
+    // MARK: Duplicates
+
+    /// Items in the same vault that are exact copies: same category, title, tags, field
+    /// contents, location and expiry reminder. A "(copy)" at the end of a title, which Duplicate adds, is
+    /// ignored. Items with a file never match, since the files themselves aren't
+    /// compared, nor do items whose alert the user ignored: that copy is on purpose.
+    public static func duplicateGroups(in items: [VaultItem]) -> [[VaultItem]] {
+        struct Content: Hashable {
+            var vault: String, category: Category, title: String, notes: String
+            var tags: Set<String>, fields: [[String]]
+            var place: [String?], reminder: Int?
+        }
+        let groups = Dictionary(grouping: items) { item -> Content? in
+            guard !item.overview.watchtowerExclusions.contains(WatchtowerCheck.duplicateItems.rawValue) else { return nil }
+            var title = item.overview.title.trimmingCharacters(in: .whitespaces).lowercased()
+            while title.hasSuffix("(copy)") { title = title.dropLast(6).trimmingCharacters(in: .whitespaces) }
+            let fields = item.details.sections.flatMap { section in
+                section.fields.filter { !$0.value.isEmpty }.map { (section: section.title, field: $0) }
+            }
+            let notes = item.details.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fields.contains(where: { $0.field.kind == .file }), !(fields.isEmpty && notes.isEmpty) else { return nil }
+            return Content(vault: item.vaultID, category: item.overview.category, title: title, notes: notes,
+                           tags: Set(item.overview.tags),
+                           // The section too: an email account has a "password" in two of them.
+                           fields: fields.map {
+                               [$0.section, $0.field.label, "\($0.field.kind)", $0.field.value,
+                                $0.field.autofillRule?.rawValue ?? "", $0.field.linkedItemID ?? ""]
+                           }.sorted { $0.lexicographicallyPrecedes($1) },
+                           place: [item.details.location?.label, item.details.location?.address],
+                           reminder: item.details.expiryAlert?.leadDays)
+        }
+        return groups.compactMap { content, items in content == nil || items.count < 2 ? nil : items }
+    }
+
+    /// The copies that can go, leaving one of each: the favorite, else the oldest. One
+    /// with an earlier password that the kept one doesn't have stays too.
+    public static func extraCopies(in items: [VaultItem]) -> [VaultItem] {
+        let active = items.filter { $0.trashedAt == nil && !$0.overview.isArchived }
+        return duplicateGroups(in: active).flatMap { group -> [VaultItem] in
+            let group = group.sorted {
+                $0.overview.isFavorite != $1.overview.isFavorite ? $0.overview.isFavorite : $0.createdAt < $1.createdAt
+            }
+            let known = Set(group[0].details.passwordHistory.map(\.value))
+            return group.dropFirst().filter { $0.details.passwordHistory.allSatisfy { known.contains($0.value) } }
+        }
+    }
+
+    /// Moves the extra copies to Recently Deleted. Looks them up again first, so a
+    /// report from before an edit can't remove an item that's no longer a copy.
+    public static func trashExtraCopies(in repository: ItemRepository) async throws {
+        for copy in extraCopies(in: try await repository.allItems()) {
+            try await repository.moveToTrash(itemID: copy.id)
+        }
+    }
+
+    // MARK: Domains
 
     /// The registrable domain (eTLD+1) of a URL or bare host, e.g.
     /// "https://www.login.github.com/x" → "github.com", "x.bank.co.uk" →
@@ -184,40 +209,62 @@ public struct WatchtowerAuditor: Sendable {
     /// `*.vercel.app` / `*.pages.dev` must not collapse together. Returns nil for
     /// an unparseable input or a bare public suffix (`co.uk`, `github.io`).
     public static func registrableDomain(_ urlString: String) -> String? {
-        let candidate = urlString.hasPrefix("http") ? urlString : "https://\(urlString)"
-        guard let host = URL(string: candidate)?.host()?.lowercased() else { return nil }
+        guard let host = SiteMatcher.url(urlString)?.host()?.lowercased() else { return nil }
         return PublicSuffixList.shared.registrableDomain(host: host)
     }
 
-    /// Earliest date among fields whose label suggests expiry.
-    static func earliestExpiry(_ details: ItemDetails) -> Date? {
-        var dates: [Date] = []
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-        dateFormatter.timeZone = TimeZone(identifier: "UTC")
-        let monthFormatter = DateFormatter()
-        monthFormatter.dateFormat = "yyyy-MM"
-        monthFormatter.timeZone = TimeZone(identifier: "UTC")
+    // MARK: Expiry
 
-        for section in details.sections {
-            for field in section.fields {
-                let label = field.label.lowercased()
-                guard label.contains("expir") || label.contains("expires") else { continue }
-                guard !field.value.isEmpty else { continue }
-                switch field.kind {
-                case .date:
-                    if let date = dateFormatter.date(from: field.value) { dates.append(date) }
-                case .monthYear:
-                    // Expires at the END of the stated month.
-                    if let start = monthFormatter.date(from: field.value) {
-                        let end = Calendar.current.date(byAdding: DateComponents(month: 1), to: start) ?? start
-                        dates.append(end)
-                    }
-                default:
-                    break
-                }
-            }
+    /// How long before an item runs out it's worth a warning: a passport takes
+    /// longer to replace than a card, and many countries want months left on it.
+    static func expiryWarningMonths(for category: Category) -> Int {
+        switch category {
+        case .passport: 10
+        case .apiCredential: 3
+        default: 2
         }
-        return dates.min()
+    }
+
+    /// When the item runs out and from when to warn: the reminder set on one of its
+    /// dates, else the fields labeled as an expiry.
+    static func expiry(of item: VaultItem) -> (date: Date, warnFrom: Date)? {
+        let calendar = Calendar.gregorianLocal
+        let fields = item.details.sections.flatMap(\.fields)
+        if let alert = item.details.expiryAlert, let field = fields.first(where: { $0.id == alert.fieldID }),
+           let date = endOfValidity(field), let from = calendar.date(byAdding: .day, value: -alert.leadDays, to: date) {
+            return (date, from)
+        }
+        guard let date = fields.filter({ $0.label.lowercased().contains("expir") }).compactMap(endOfValidity).min(),
+              let from = calendar.date(byAdding: .month, value: -expiryWarningMonths(for: item.overview.category), to: date)
+        else { return nil }
+        return (date, from)
+    }
+
+    /// The first moment after the date in `field`.
+    private static func endOfValidity(_ field: ItemField) -> Date? {
+        let parts = field.value.split(separator: "-").map { Int($0) }
+        let calendar = Calendar.gregorianLocal
+        // An item is still good on its last day or in its last month.
+        switch (field.kind, parts.count) {
+        case (.date, 3):
+            guard let year = parts[0], let month = parts[1], let day = parts[2],
+                  let start = calendar.date(from: DateComponents(year: year, month: month, day: day)) else { return nil }
+            return calendar.date(byAdding: .day, value: 1, to: start)
+        case (.monthYear, 2):
+            guard let year = parts[0], let month = parts[1], (1...12).contains(month),
+                  let start = calendar.date(from: DateComponents(year: year, month: month)) else { return nil }
+            return calendar.date(byAdding: .month, value: 1, to: start)
+        default:
+            return nil
+        }
+    }
+}
+
+extension Calendar {
+    /// Stored dates are Gregorian whatever calendar the Mac uses.
+    static var gregorianLocal: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return calendar
     }
 }

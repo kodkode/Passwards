@@ -1,75 +1,213 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
+  <title>Passwards</title>
   <style>
-    :root { color-scheme: dark; }
+    /* The app's own colors (Theme.swift). */
+    :root {
+      color-scheme: light dark;
+      --bar: light-dark(#f3f3f3, #2c2c2c);
+      --content: light-dark(#fff, #262626);
+      --edge: light-dark(#ddd, #3d3d3d);
+      --divider: light-dark(#ddd, #080808);
+      --selection: light-dark(#d6d6d6, #686868);
+      --hover: light-dark(#ebebeb, #343434);
+      --search: light-dark(#fff, #232323);
+      --search-border: light-dark(#b8b8b8, #666);
+      --card: light-dark(#fff, #2c2c2c);
+      --text: light-dark(#1f1f1f, #f0f0f0);
+      --dim: light-dark(#606060, #bebebe);
+      --label: light-dark(#5459bf, #8f93e8);
+      --accent: #0572ec;
+      --accent-text: light-dark(#0364d3, #6cb0ff);
+      --star: #de6600;
+      --error: light-dark(#c62f2f, #ff7b72);
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { overflow: hidden; }
     body {
-      width: 340px; margin: 0;
-      background: #1c1c1f; color: #f2f2f4;
-      font: 13px -apple-system, BlinkMacSystemFont, sans-serif;
+      width: 640px; height: 500px; margin: 0; display: flex; flex-direction: column; overflow: hidden;
+      background: var(--content); color: var(--text); font: 13px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      -webkit-user-select: none; user-select: none; cursor: default;
     }
-    header {
-      display: flex; align-items: center; gap: 8px;
-      padding: 10px 12px; border-bottom: 1px solid #2c2c30;
-    }
-    header img { width: 20px; height: 20px; border-radius: 5px; }
-    header input {
-      flex: 1; background: #2a2a2e; color: inherit;
-      border: 1px solid #3a3a3f; border-radius: 7px;
-      padding: 6px 9px; font: inherit; outline: none;
-    }
-    header input:focus { border-color: #2e6ee8; }
-    #status {
-      padding: 26px 18px; text-align: center; color: #9a9aa2; line-height: 1.5;
-    }
-    #status .code {
-      font: 600 26px ui-monospace, monospace; letter-spacing: 4px;
-      color: #f2f2f4; display: block; margin-top: 10px;
-    }
-    #status button {
-      margin-top: 12px; font: inherit; border: none; border-radius: 7px;
-      background: #2e6ee8; color: white; padding: 7px 16px; cursor: pointer;
-    }
-    #list { max-height: 420px; overflow-y: auto; }
-    .section-title {
-      padding: 8px 12px 4px; font-size: 11px; font-weight: 600;
-      color: #9a9aa2; text-transform: uppercase; letter-spacing: .4px;
-    }
-    .item {
-      display: flex; align-items: center; gap: 10px;
-      padding: 8px 12px; cursor: default;
-    }
-    .item:hover { background: #28282d; }
-    .item .glyph {
-      width: 30px; height: 30px; border-radius: 7px; flex-shrink: 0;
-      background: #34343a; display: flex; align-items: center; justify-content: center;
-      font-weight: 600; font-size: 14px; color: #c9c9d1;
-    }
-    .item .meta { flex: 1; min-width: 0; }
-    .item .meta .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .item .meta .sub { color: #9a9aa2; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .item .actions { display: none; gap: 6px; }
-    .item:hover .actions { display: flex; }
-    .item .actions button {
-      font: 12px -apple-system, sans-serif; border: none; border-radius: 6px;
-      padding: 4px 10px; cursor: pointer; background: #3a3a40; color: #e7e7ec;
-    }
-    .item .actions button.fill { background: #2e6ee8; color: white; }
-    footer {
-      padding: 7px 12px; border-top: 1px solid #2c2c30;
-      color: #9a9aa2; font-size: 11px; display: flex; justify-content: space-between;
-    }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: default; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+    header { display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 12px; background: var(--bar); border-bottom: 1px solid var(--edge); }
+    .tool { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--dim); }
+    .tool:hover, .tool[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+    .tool svg { width: 18px; height: 18px; }
+    #account { width: auto; display: flex; gap: 4px; padding: 0 5px; }
+    #account img { width: 24px; height: 24px; border-radius: 6px; }
+    #account svg { width: 12px; height: 12px; }
+    #new { width: 28px; height: 28px; background: var(--accent); color: #fff; }
+    #new:hover { background: #0364d3; }
+    .search { flex: 1; position: relative; }
+    .search svg { position: absolute; left: 9px; top: 8px; width: 14px; height: 14px; color: var(--dim); pointer-events: none; }
+    .search input { width: 100%; height: 30px; padding: 0 10px 0 30px; border: 1px solid var(--search-border); border-radius: 8px; background: var(--search); outline: none; }
+    .search input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px light-dark(#0572ec40, #6cb0ff66); }
+    .search input::-webkit-search-cancel-button { display: none; }
+
+    .notice { padding: 7px 14px; background: light-dark(#fff4d6, #46391a); border-bottom: 1px solid var(--edge); font-size: 12px; }
+    main { flex: 1; display: flex; min-height: 0; position: relative; }
+
+    #list-pane { width: 256px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--divider); }
+    .filter { position: relative; margin: 8px 8px 2px; }
+    .filter select { appearance: none; width: 100%; height: 28px; padding: 0 24px 0 9px; border: 0; border-radius: 6px; background: none; font-weight: 600; text-overflow: ellipsis; }
+    .filter select:hover { background: var(--hover); }
+    .filter svg { position: absolute; right: 8px; top: 7px; width: 13px; height: 13px; color: var(--dim); pointer-events: none; }
+    #results { margin: 8px 8px 2px; padding: 0 9px; height: 28px; line-height: 28px; font-weight: 600; }
+    #list { flex: 1; overflow-y: auto; padding: 0 8px 8px; outline: none; }
+    #list h2 { margin: 8px 9px 4px; font-size: 11px; font-weight: 600; color: var(--dim); }
+    .item { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 9px; border-radius: 7px; }
+    .item:hover { background: var(--hover); }
+    .item[aria-selected="true"] { background: var(--selection); }
+    #list:focus-visible .item[aria-selected="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+    .names { flex: 1; min-width: 0; }
+    .names div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .title { font-weight: 500; }
+    .sub { color: var(--dim); font-size: 12px; }
+    .item[aria-selected="true"] .sub { color: inherit; opacity: .8; }
+    .tile { position: relative; flex: none; width: 32px; height: 32px; }
+    .picture { width: 100%; height: 100%; border-radius: 24%; stroke: none; object-fit: contain; }
+    img.picture { background: #fff; box-shadow: 0 0 0 .5px var(--edge); }
+    .tile .star { position: absolute; right: -4px; bottom: -4px; width: 14px; height: 14px; border-radius: 0; color: var(--star); fill: var(--star); stroke: var(--content); stroke-width: 1.5; }
+    .empty { padding: 28px 18px; text-align: center; color: var(--dim); }
+
+    #detail { flex: 1; min-width: 0; overflow-y: auto; padding: 12px 18px 18px; }
+    .bar { display: flex; align-items: center; gap: 8px; height: 30px; }
+    .bar .vault { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; }
+    .bar .vault span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar .vault svg { width: 14px; height: 14px; flex: none; }
+    .push { height: 28px; padding: 0 12px; border: 1px solid var(--search-border); border-radius: 7px; background: none; }
+    .push:hover { background: var(--hover); }
+    .push.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 500; }
+    .push.primary:hover { background: #0364d3; }
+    .push:disabled { opacity: .5; }
+    .head { display: flex; align-items: center; gap: 14px; margin: 16px 0; }
+    .head .tile { width: 52px; height: 52px; }
+    .head .tile .star { width: 18px; height: 18px; }
+    .head h1 { margin: 0; font-size: 19px; line-height: 1.25; font-weight: 600; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+    .card { border: 1px solid var(--edge); border-radius: 9px; background: var(--card); overflow: hidden; margin-bottom: 12px; }
+    .field { display: flex; align-items: center; width: 100%; min-height: 48px; padding: 6px 12px; border: 0; background: none; text-align: left; gap: 10px; }
+    .card > * + * { border-top: 1px solid var(--edge); }
+    button.field:hover { background: var(--hover); }
+    button.field:focus-visible { outline-offset: -2px; border-radius: 8px; }
+    .field .text { flex: 1; min-width: 0; }
+    .field .label { font-size: 11px; color: var(--label); }
+    .field .value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .field .dots { letter-spacing: 2px; }
+    .field .value.link { color: var(--accent-text); }
+    .field .do { color: var(--dim); font-size: 12px; opacity: 0; }
+    .field:hover .do, .field:focus-visible .do { opacity: 1; }
+    .alert { display: flex; justify-content: space-between; gap: 12px; width: 100%; margin-bottom: 12px; padding: 7px 12px; border: 0; border-radius: 7px; background: light-dark(#fff4d6, #46391a); text-align: left; }
+    .alert :last-child { font-weight: 600; }
+    .hint { color: var(--dim); font-size: 12px; margin: 0 2px; }
+
+    #menu, #more { position: absolute; z-index: 5; min-width: 210px; padding: 5px; border: 1px solid var(--edge); border-radius: 9px; background: var(--bar); box-shadow: 0 8px 24px #0004; }
+    #menu { left: 10px; top: 46px; max-width: 340px; max-height: 400px; overflow-y: auto; }
+    #menu button span:first-child { min-width: 0; overflow-wrap: anywhere; }
+    #menu button, #more button { display: flex; justify-content: space-between; gap: 16px; width: 100%; padding: 6px 9px; border: 0; border-radius: 5px; background: none; text-align: left; }
+    #menu button:hover, #more button:hover, #menu button:focus-visible, #more button:focus-visible { background: var(--accent); color: #fff; outline: none; }
+    kbd { font: inherit; opacity: .6; }
+
+    #generator { position: absolute; inset: 0 0 0 auto; width: 384px; padding: 14px 18px; background: var(--content); border-left: 1px solid var(--divider); overflow-y: auto; }
+    #dim { position: absolute; inset: 0; background: light-dark(#fff9, #1a1a1aa8); }
+    #generator .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    #generator h1 { font-size: 15px; margin: 0; }
+    #generator .actions { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-bottom: 12px; }
+    #generator .actions > :last-child { justify-self: end; }
+    #generator .actions > :first-child { justify-self: start; }
+    #preview { min-height: 74px; padding: 12px; display: grid; place-items: center; text-align: center; border: 1px solid var(--edge); border-radius: 9px 9px 0 0; background: var(--card); font: 15px/1.5 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+    #preview .d { color: var(--accent-text); }
+    #preview .s { color: light-dark(#d63333, #ff6b6b); }
+    .strength { height: 4px; background: var(--edge); border-radius: 0 0 4px 4px; overflow: hidden; }
+    .strength div { height: 100%; transition: width .2s; }
+    #strength-text { font-size: 12px; color: var(--dim); margin: 5px 2px 12px; }
+    .option { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0 12px; }
+    .option span { flex: 1; }
+    .option select { height: 26px; border: 1px solid var(--search-border); border-radius: 6px; background: var(--card); padding: 0 6px; }
+    .option input[type=range] { width: 140px; accent-color: var(--accent); }
+    .option input[type=number] { width: 52px; height: 26px; border: 1px solid var(--search-border); border-radius: 6px; background: var(--search); text-align: center; }
+    .option input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
+
+    #state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 30px 80px 60px; }
+    #state svg { width: 84px; height: 84px; margin-bottom: 14px; }
+    #state h1 { font-size: 17px; margin: 0 0 6px; }
+    #state p { margin: 0 0 18px; color: var(--dim); }
+    #toast { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: 90%; padding: 7px 14px; border-radius: 8px; background: light-dark(#2f2f2f, #f0f0f0); color: light-dark(#fff, #1f1f1f); z-index: 9; }
   </style>
 </head>
 <body>
   <header>
-    <img src="icon128.png" alt="">
-    <input id="search" type="text" placeholder="Search logins…" autofocus>
+    <button id="account" class="tool" aria-label="Passwards menu" aria-haspopup="menu" aria-expanded="false">
+      <img src="icon128.png" alt="">
+      <svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg>
+    </button>
+    <div class="search">
+      <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6"/><path d="M10.5 10.5L14 14"/></svg>
+      <input id="search" type="search" role="combobox" aria-controls="list" aria-expanded="true" aria-autocomplete="list" placeholder="Search logins" aria-label="Search logins" autocomplete="off" spellcheck="false" disabled>
+    </div>
+    <button id="generate" class="tool" title="Password generator (⌘G)" aria-label="Password generator" hidden>
+      <svg viewBox="0 0 20 20"><circle cx="6.8" cy="13.2" r="3.6"/><path d="M9.4 10.6L16.5 3.5M13.4 6.6l2.4 2.4M11 9l1.6 1.6"/></svg>
+    </button>
+    <button id="new" class="tool" title="New login in Passwards (⌘I)" aria-label="New login in Passwards" hidden>
+      <svg viewBox="0 0 18 18"><path d="M9 3.5v11M3.5 9h11"/></svg>
+    </button>
   </header>
-  <div id="status" hidden></div>
-  <div id="list"></div>
-  <footer><span id="footer-text"></span><span>Passwards</span></footer>
+  <div id="menu" role="menu" hidden></div>
+  <div id="old-app" class="notice" hidden>This extension is newer than the app. Update Passwards on this Mac to use everything here.</div>
+
+  <main id="browse" hidden>
+    <section id="list-pane" aria-label="Logins">
+      <div class="filter">
+        <select id="filter" aria-label="Show"></select>
+        <svg viewBox="0 0 16 16"><path d="M5 6.2L8 3.2l3 3M5 9.8l3 3 3-3"/></svg>
+      </div>
+      <div id="results" hidden>Results</div>
+      <div id="list" role="listbox" tabindex="0" aria-label="Logins"></div>
+    </section>
+    <section id="detail" aria-label="Selected login"></section>
+    <div id="more" role="menu" hidden></div>
+    <div id="dim" hidden></div>
+    <section id="generator" aria-label="Password generator" hidden>
+      <div class="top">
+        <h1>Password Generator</h1>
+        <button id="gen-close" class="tool" aria-label="Close generator"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+      </div>
+      <div class="actions">
+        <button id="gen-copy" class="push">Copy</button>
+        <button id="gen-again" class="tool" title="Make another" aria-label="Make another"><svg viewBox="0 0 18 18"><path d="M14.5 9A5.5 5.5 0 1 1 12.6 4.9M14.7 2.8v3.4h-3.4"/></svg></button>
+        <button id="gen-fill" class="push primary">Fill on Page</button>
+      </div>
+      <div id="preview" role="status" aria-label="Generated password"></div>
+      <div class="strength" aria-hidden="true"><div id="strength-bar"></div></div>
+      <div id="strength-text"></div>
+      <div class="card" id="recipe">
+        <label class="option"><span>Type</span>
+          <select data-key="kind"><option value="smart">Smart</option><option value="random">Random</option><option value="memorable">Memorable</option><option value="pin">PIN</option></select></label>
+        <div class="option" id="length"><span id="length-label">Characters</span>
+          <input data-key="length" type="range" aria-labelledby="length-label"><input data-key="length" type="number" aria-labelledby="length-label"></div>
+        <label class="option" data-for="random"><span>Numbers</span><input data-key="numbers" type="checkbox"></label>
+        <label class="option" data-for="random"><span>Symbols</span><input data-key="symbols" type="checkbox"></label>
+        <label class="option" data-for="memorable"><span>Separator</span>
+          <select data-key="separator">
+            <option value="hyphens">Hyphens</option><option value="spaces">Spaces</option><option value="periods">Periods</option>
+            <option value="commas">Commas</option><option value="underscores">Underscores</option><option value="numbers">Numbers</option>
+            <option value="numbersAndSymbols">Numbers and symbols</option>
+          </select></label>
+        <label class="option" data-for="memorable"><span>Capitalize</span><input data-key="capitalize" type="checkbox"></label>
+      </div>
+      <p class="hint">Suggestions in new-password fields on websites follow these settings.</p>
+    </section>
+  </main>
+
+  <section id="state" aria-live="polite"></section>
+  <div id="toast" role="status" hidden></div>
   <script src="popup.js"></script>
 </body>
 </html>

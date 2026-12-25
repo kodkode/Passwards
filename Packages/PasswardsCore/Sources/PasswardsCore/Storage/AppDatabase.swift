@@ -12,9 +12,15 @@ public enum StorageError: Error {
 
 public struct AppDatabase: Sendable {
     public let writer: any DatabaseWriter
+    /// Where this vault's attachment ciphertext lives.
+    public let attachmentsDirectory: URL
 
-    public init(writer: any DatabaseWriter) throws {
+    /// Without `attachmentsDirectory` files go to a private temporary folder, so an
+    /// in-memory database can never touch the real vault's.
+    public init(writer: any DatabaseWriter, attachmentsDirectory: URL? = nil) throws {
         self.writer = writer
+        self.attachmentsDirectory = attachmentsDirectory ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("passwards-attachments-\(UUID().uuidString)", isDirectory: true)
         try migrator.migrate(writer)
     }
 
@@ -54,7 +60,13 @@ public struct AppDatabase: Sendable {
             try db.execute(sql: "PRAGMA secure_delete = ON")
         }
         let pool = try DatabasePool(path: dir.appendingPathComponent("2password.sqlite").path, configuration: config)
-        return try AppDatabase(writer: pool)
+        return try AppDatabase(writer: pool, attachmentsDirectory: attachmentsDirectory())
+    }
+
+    /// Always in the app's own Application Support, also where the database is in the
+    /// shared App Group container.
+    private static func attachmentsDirectory() throws -> URL {
+        try vaultDirectory().appendingPathComponent("Attachments", isDirectory: true)
     }
 
     /// Permanently deletes the ENTIRE on-disk vault — database, WAL/SHM sidecars,
@@ -63,8 +75,8 @@ public struct AppDatabase: Sendable {
     /// Callers MUST release any open `AppDatabase` first so the file handles are
     /// closed before the directory is removed.
     public static func destroyOnDiskVault(appGroupIdentifier: String? = nil) throws {
-        let dir = try vaultDirectory(appGroupIdentifier: appGroupIdentifier)
-        if FileManager.default.fileExists(atPath: dir.path) {
+        for dir in [try vaultDirectory(appGroupIdentifier: appGroupIdentifier), try attachmentsDirectory()]
+        where FileManager.default.fileExists(atPath: dir.path) {
             try FileManager.default.removeItem(at: dir)
         }
     }
@@ -158,6 +170,21 @@ public struct AppDatabase: Sendable {
                 t.add(column: "encRecoveryCode", .blob)   // the code sealed under the master key
             }
         }
+        migrator.registerMigration("v5-vault-sync") { db in
+            // Lets a vault rename update the server's record and win over an older
+            // copy, like items. NULL for vaults last changed before this version.
+            try db.alter(table: "vault") { t in
+                t.add(column: "updatedAt", .datetime)
+                t.add(column: "ckSystemFields", .blob)
+            }
+        }
+        migrator.registerMigration("v6-purge") { db in
+            // For items removed after their 30 days in the trash: which version that was.
+            try db.alter(table: "tombstone") { t in
+                t.add(column: "purgedItem", .text)
+                t.add(column: "purgedVersion", .datetime)
+            }
+        }
         return migrator
     }
 
@@ -170,11 +197,46 @@ public struct AppDatabase: Sendable {
     }
 
     public func setSyncMetaValue(_ value: Data, key: String) async throws {
+        try await writer.write { try Self.setSyncMetaValue($0, value, key: key) }
+    }
+
+    static func setSyncMetaValue(_ db: Database, _ value: Data, key: String) throws {
+        try db.execute(
+            sql: "INSERT INTO syncMeta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            arguments: [key, value]
+        )
+    }
+
+    /// Set while the account row holds a change made on THIS device (new password,
+    /// recovery code on/off) that CloudKit hasn't confirmed yet. Sync must not
+    /// replace the row with the server's older copy while it is set.
+    static let accountLocallyChangedKey = "accountLocallyChanged"
+
+    static func markAccountLocallyChanged(_ db: Database) throws {
+        try setSyncMetaValue(db, Data([1]), key: accountLocallyChangedKey)
+    }
+
+    public func markAccountLocallyChanged() async throws {
+        try await writer.write { try Self.markAccountLocallyChanged($0) }
+    }
+
+    public func hasUnsentChanges() async throws -> Bool {
+        try await writer.read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM vault WHERE syncState = 'pending')
+                    OR EXISTS (SELECT 1 FROM item WHERE syncState = 'pending')
+                    OR EXISTS (SELECT 1 FROM attachment WHERE syncState = 'pending')
+                    OR EXISTS (SELECT 1 FROM tombstone)
+                    OR EXISTS (SELECT 1 FROM syncMeta WHERE key = ?)
+                """, arguments: [Self.accountLocallyChangedKey]) ?? true
+        }
+    }
+
+    func removeSyncMetaValues(keys: [String]) async throws {
         try await writer.write { db in
-            try db.execute(
-                sql: "INSERT INTO syncMeta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                arguments: [key, value]
-            )
+            for key in keys {
+                try db.execute(sql: "DELETE FROM syncMeta WHERE key = ?", arguments: [key])
+            }
         }
     }
 
@@ -196,7 +258,7 @@ public struct AppDatabase: Sendable {
             if let local, local.encMasterKey != incoming.encMasterKey
                 || local.kdfSalt != incoming.kdfSalt
                 || local.kdfIterations != incoming.kdfIterations {
-                var backup = AccountKeyBackupRecord(
+                let backup = AccountKeyBackupRecord(
                     id: nil, accountId: local.id, email: local.email,
                     kdfSalt: local.kdfSalt, kdfIterations: local.kdfIterations,
                     encMasterKey: local.encMasterKey, replacedAt: Date())
@@ -231,7 +293,7 @@ public struct AppDatabase: Sendable {
 
 // MARK: - Records
 
-public struct AccountRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
+public struct AccountRecord: Codable, Sendable, Equatable, FetchableRecord, PersistableRecord {
     public static let databaseTableName = "account"
     public var id: String
     public var email: String
@@ -273,15 +335,21 @@ public struct AccountKeyBackupRecord: Codable, Sendable, FetchableRecord, Persis
 
 public struct VaultRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
     public static let databaseTableName = "vault"
+    public static func databaseDateDecodingStrategy(for column: String) -> DatabaseDateDecodingStrategy { StoredDate.reading(column: column) }
     public var id: String
     public var encVaultKey: Data
     public var encAttributes: Data
     public var createdAt: Date
     public var syncState: String
+    /// When the attributes last changed. Optional: older rows, backups and synced
+    /// records don't have it, and count as the oldest.
+    public var updatedAt: Date?
+    public var ckSystemFields: Data?
 }
 
 public struct ItemRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
     public static let databaseTableName = "item"
+    public static func databaseDateDecodingStrategy(for column: String) -> DatabaseDateDecodingStrategy { StoredDate.reading(column: column) }
     public var id: String
     public var vaultId: String
     public var encItemKey: Data
@@ -297,6 +365,7 @@ public struct ItemRecord: Codable, Sendable, FetchableRecord, PersistableRecord 
 
 public struct ItemVersionRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
     public static let databaseTableName = "itemVersion"
+    public static func databaseDateDecodingStrategy(for column: String) -> DatabaseDateDecodingStrategy { StoredDate.reading(column: column) }
     public var id: Int64?
     public var itemId: String
     public var versionNumber: Int
@@ -315,5 +384,13 @@ public struct AttachmentRecord: Codable, Sendable, FetchableRecord, PersistableR
     public var itemId: String
     public var encMetadata: Data
     public var fileSize: Int
+    /// "pending" and "synced" as elsewhere, plus the two below.
     public var syncState: String
+
+    /// Stored, but no saved item refers to it yet. Not uploaded; saving the item
+    /// makes it pending, and an abandoned one is removed at a later launch.
+    static let added = "added"
+    /// The item no longer uses it, and iCloud doesn't keep it. The file stays here
+    /// while an older version of the item or an unsaved edit can still bring it back.
+    static let dropped = "dropped"
 }

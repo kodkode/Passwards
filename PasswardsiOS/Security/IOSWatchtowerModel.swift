@@ -26,15 +26,18 @@ final class IOSWatchtowerModel {
         defer { isRunning = false }
         do {
             let decrypted = try await items.allItems()
-            totalPasswordItems = decrypted.filter {
+            let total = decrypted.filter {
                 $0.trashedAt == nil && !$0.overview.isArchived
                     && !($0.details.firstField(withPurpose: .password)?.value.isEmpty ?? true)
             }.count
             let auditor = WatchtowerAuditor(hibp: hibpEnabled ? HIBPClient() : nil)
-            report = await auditor.audit(items: decrypted)
+            let fresh = await auditor.audit(items: decrypted)
+            guard core.phase == .unlocked else { return } // locked meanwhile
+            totalPasswordItems = total
+            report = fresh
         } catch {
             Logger(subsystem: "com.michael.passwards", category: "ios-watchtower")
-                .error("audit failed: \(String(describing: error), privacy: .public)")
+                .error("audit failed: \(error.kindForLog, privacy: .public) \(String(describing: error), privacy: .private)")
         }
     }
 
@@ -42,11 +45,12 @@ final class IOSWatchtowerModel {
         if Date().timeIntervalSince(report.generatedAt) > 300 { await run() }
     }
 
-    func clear() { report = WatchtowerReport() }
+    func clear() { report = WatchtowerReport(); totalPasswordItems = 0 }
 
     // MARK: Counts
 
     var compromised: Int { report.items(for: .vulnerablePasswords).count }
+    var breachCheckFailed: Bool { report.incomplete.contains(.vulnerablePasswords) }
     var reused: Int { report.items(for: .reusedPasswords).count }
     var weak: Int { report.items(for: .weakPasswords).count }
     var unsecured: Int { report.items(for: .unsecuredWebsites).count }
@@ -84,6 +88,11 @@ final class IOSWatchtowerModel {
         case 50..<75: "Fair"
         default: "Weak"
         }
+    }
+
+    /// Longer explanatory copy for the Sentinel screen body.
+    var scoreBody: String {
+        "Think of this as your password fitness score — squash the issues below to level up."
     }
 
     var scoreStatus: String {

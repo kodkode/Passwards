@@ -24,6 +24,77 @@ struct CompatTests {
     /// real blob: as a field value).
     private struct Box<T: Codable & Equatable>: Codable, Equatable { var v: T }
 
+    @Test("Data from before the optional additions decodes, and is written back unchanged")
+    func beforeOptionalAdditions() throws {
+        let id = UUID().uuidString
+        let overview = try decode(ItemOverview.self, Data("""
+        {"title":"A","subtitle":"","urls":["https://a.com"],"tags":[],"isFavorite":false,"isArchived":false,
+         "category":"login","hasOTP":false,"watchtowerExclusions":[]}
+        """.utf8))
+        #expect(overview.iconAttachmentID == nil && overview.autofillRules == nil)
+        #expect(overview.autofillRule(for: "https://a.com") == .anywhere)
+
+        let details = try decode(ItemDetails.self, Data("""
+        {"sections":[{"id":"\(id)","title":"","fields":[{"id":"\(id)","label":"website","kind":"url","value":"https://a.com"}]}],
+         "notes":"","passwordHistory":[]}
+        """.utf8))
+        #expect(details.location == nil && details.expiryAlert == nil && details.autofillRules == nil)
+        #expect(details.sections[0].kind == nil)
+        #expect(details.sections[0].fields[0].autofillRule == nil && details.sections[0].fields[0].linkedItemID == nil)
+
+        let vault = try decode(VaultAttributes.self, Data(#"{"name":"P","symbolName":"lock.fill","colorToken":"blue"}"#.utf8))
+        #expect(vault.description == nil)
+
+        // Unused additions leave no trace, so the stored form stays the old one.
+        for text in [try json(overview), try json(details), try json(vault)].map({ String(decoding: $0, as: UTF8.self) }) {
+            for key in ["iconAttachmentID", "autofillRule", "location", "expiryAlert", "linkedItemID", "description"] {
+                #expect(!text.contains(key))
+            }
+        }
+    }
+
+    @Test("Data with keys and values from a newer version decodes and keeps the values")
+    func newerData() throws {
+        let id = UUID().uuidString
+        let details = try decode(ItemDetails.self, Data("""
+        {"sections":[{"id":"\(id)","title":"","kind":"quiz","later":1,"fields":[
+            {"id":"\(id)","label":"w","kind":"url","value":"https://a.com","autofillRule":"sundays","linkedItemID":"x","later":{}}]}],
+         "notes":"","passwordHistory":[],"location":{"label":"Home","address":"","floor":3},
+         "expiryAlert":{"fieldID":"\(id)","leadDays":60,"sound":"bell"},"later":[]}
+        """.utf8))
+        #expect(details.sections[0].kind == SectionKind(rawValue: "quiz"))
+        #expect(details.sections[0].fields[0].autofillRule == AutofillRule(rawValue: "sundays"))
+        #expect(details.location?.label == "Home" && details.location?.latitude == nil)
+        #expect(details.expiryAlert?.leadDays == 60)
+        #expect(try decode(ItemDetails.self, json(details)) == details)
+
+        let vault = try decode(VaultAttributes.self, Data(
+            #"{"name":"P","symbolName":"s","colorToken":"blue","description":"d","later":true}"#.utf8))
+        #expect(vault.description == "d")
+        let overview = try decode(ItemOverview.self, Data("""
+        {"title":"A","subtitle":"","urls":[],"tags":[],"isFavorite":false,"isArchived":false,"category":"login",
+         "hasOTP":false,"watchtowerExclusions":[],"iconAttachmentID":"i","autofillRules":{"https://a.com":"sundays"},"later":1}
+        """.utf8))
+        #expect(overview.iconAttachmentID == "i")
+        #expect(try decode(ItemOverview.self, json(overview)) == overview)
+    }
+
+    @Test("Rules, section kinds and the sign-in field are stored as plain strings, which an older app reads")
+    func plainStrings() throws {
+        /// The field and section as they were before the additions.
+        struct OldField: Decodable { var label: String; var kind: FieldKind; var value: String }
+        struct OldSection: Decodable { var title: String; var fields: [OldField] }
+        let section = ItemSection(title: "Q", fields: [
+            ItemField(label: "Google", kind: .signInWith, value: "Google", autofillRule: .never, linkedItemID: "x"),
+        ], kind: .securityQuestions)
+        let data = try json(section)
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(text.contains(#""kind":"securityQuestions""#) && text.contains(#""kind":"signInWith""#))
+        #expect(text.contains(#""autofillRule":"never""#))
+        #expect(try decode(OldSection.self, data).fields[0].value == "Google")
+        #expect(try decode(ItemSection.self, data) == section)
+    }
+
     @Test("An icon-less ItemOverview blob (pre-icon fields) decodes with nil icons")
     func iconLessOverviewDecodes() throws {
         // Exactly the fields an overview had before iconSymbol/iconColor existed.
@@ -74,5 +145,14 @@ struct CompatTests {
         let restored = try decode(ItemOverview.self, json(overview))
         #expect(restored.category == .unknown("passkeyVault"))
         #expect(restored.title == "Future")
+    }
+
+    @Test("A field purpose from a newer version survives, and doesn't hide the item")
+    func unknownPurpose() throws {
+        let field = ItemField(label: "x", kind: .text, value: "v", purpose: FieldPurpose(rawValue: "future"))
+        let back = try decode(ItemDetails.self, try json(ItemDetails(sections: [ItemSection(fields: [field])])))
+        #expect(back.sections[0].fields[0].purpose?.rawValue == "future")
+        #expect(back.firstField(withPurpose: .password) == nil)
+        #expect(String(decoding: try json(Box(v: FieldPurpose.password)), as: UTF8.self) == #"{"v":"password"}"#)
     }
 }

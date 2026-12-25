@@ -2,14 +2,24 @@ import SwiftUI
 import PasswardsCore
 import PasswardsOrchestration
 
-/// The three-pane main window: sidebar · item list · detail.
+/// The parts of the main window the keyboard can be in. ← and → move between them.
+enum MainPane: Hashable {
+    case search, sidebar, list, detail
+}
+
+/// The three-pane main window: sidebar · item list · detail, with a flat top bar
+/// over the last two. Column widths and colors follow 1P8 (see `WindowMetrics`).
 struct MainWindow: View {
     let appState: AppState
     @State private var store: VaultStore
-    @State private var newItemCategoryPickerShown = false
-    @State private var generatorShown = false
-    @State private var emptyTrashConfirm = false
-    @Environment(\.openWindow) private var openWindow
+    @FocusState private var pane: MainPane?
+    /// The pane with a ring: only when the keyboard went there, as a click shows by itself.
+    @State private var ringed: MainPane?
+    @State private var itemPageScroll = ItemPageScroll()
+    @AppStorage("sidebarShown") private var sidebarShown = true
+    @AppStorage("sidebarWidth") private var sidebarWidth = 257.0
+    @AppStorage("listWidth") private var listWidth = 301.0
+    @Environment(\.interface) private var interface
 
     init(appState: AppState) {
         self.appState = appState
@@ -17,307 +27,230 @@ struct MainWindow: View {
     }
 
     var body: some View {
-        NavigationSplitView {
-            ZStack {
-                // Frosted material fills the whole sidebar column FLUSH to the
-                // window frame; the List (which macOS 26 insets) floats on top.
-                // Putting it here, not as the List's background, avoids the
-                // inset "floating card" look and matches 1P8's flush frame.
-                SidebarMaterial().ignoresSafeArea()
-                SidebarView(store: store, appState: appState)
-            }
-            .navigationSplitViewColumnWidth(min: 210, ideal: 245, max: 320)
-        } content: {
-            ItemListView(store: store)
-                .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 400)
-        } detail: {
-            ItemDetailContainer(store: store)
+        GeometryReader { window in
+            let columns = ColumnLayout(window: window.size.width, sidebar: sidebarWidth, list: listWidth, zoom: interface.zoom)
+            layout(columns)
+                .onChange(of: columns.isNarrow, initial: true) { _, isNarrow in
+                    store.sidebarFloats = isNarrow
+                    store.floatingSidebarShown = false
+                    store.accountMenuShown = false
+                }
         }
-        .task {
-            await store.load()
-            appState.sync.onRemoteChanges = { [weak store] in
-                Task { await store?.reloadFromRemote() }
-            }
-            appState.sync.kick()
-            await store.watchtower.run()
-        }
-        .focusedSceneValue(\.vaultStore, store)
-        .toolbar {
-            ToolbarItem {
-                Button {
-                    generatorShown = true
-                } label: {
-                    Label("Password Generator", systemImage: "dice")
-                }
-                .help("Password Generator")
-                .popover(isPresented: $generatorShown, arrowEdge: .bottom) {
-                    GeneratorPopover(context: .standalone)
-                }
-            }
-            if store.sidebarSelection == .trash {
-                ToolbarItem {
-                    Button(role: .destructive) {
-                        emptyTrashConfirm = true
-                    } label: {
-                        Label("Empty Trash", systemImage: "trash")
-                    }
-                    .help("Empty Recently Deleted")
-                }
-            }
-            // Wide search field, like 1P8's (system `.searchable` would pin a
-            // small field to the trailing edge and crowd out the right cluster).
-            ToolbarItem(placement: .principal) {
-                ToolbarSearchField(text: $store.searchText)
-            }
-            // Right cluster, matching 1P8: a Help link, then the prominent blue
-            // "+ New Item" button.
-            ToolbarItem(placement: .primaryAction) {
-                Button("Help") { openWindow(id: "help") }
-                    .help("Passwards Help")
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    newItemCategoryPickerShown = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                        Text("New Item")
-                    }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 7))
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut("n", modifiers: .command)
-                .help("New Item (⌘N)")
+        .overlay(alignment: .topLeading) { sidebarToggle }
+        .overlay(alignment: .bottom) { ToastHost(store: store, itemWindow: false) }
+        .overlayPreferenceValue(AccountHeaderBounds.self) { bounds in
+            if store.accountMenuShown, let bounds {
+                GeometryReader { AccountMenuPanel(store: store, appState: appState, header: $0[bounds]) }
             }
         }
-        .sheet(isPresented: $newItemCategoryPickerShown) {
-            NewItemCategoryPicker(store: store)
+        .background(Theme.sidebarBackground)
+        .ignoresSafeArea()
+        .onChange(of: store.place) { store.recordPlace() }
+        .onChange(of: store.searchFocusRequests) { pane = .search }
+        .onChange(of: pane) { _, new in
+            let event = NSApp.currentEvent?.type
+            ringed = event == .keyDown || event == .keyUp ? new : nil
+            if new != nil { store.accountMenuShown = false } // e.g. ⌘F
         }
-        .confirmationDialog("Empty Recently Deleted?", isPresented: $emptyTrashConfirm, titleVisibility: .visible) {
-            Button("Empty Trash", role: .destructive) {
-                Task { await store.emptyTrash() }
+        // Archiving or going back replaces the item page, which would lose the keyboard.
+        .onChange(of: store.selectedItemID) { if pane == .detail, store.editorDraft == nil { Task { if pane == nil || pane == .detail { pane = .list } } } }
+        .onChange(of: store.editorDraft == nil) { _, isClosed in if isClosed { Task { if pane == nil { pane = .list } } } }
+        .onChange(of: store.selection) { if NSApp.currentEvent?.type != .keyDown { ringed = nil } }
+        .onChange(of: store.accountMenuShown) { _, isShown in if !isShown, pane == nil { pane = .sidebar } }
+        // Later, as the list may only just be appearing.
+        .onChange(of: store.listFocusRequests) { Task { pane = .list } }
+        .modifier(MainWindowDialogs(store: store))
+    }
+
+    private func layout(_ columns: ColumnLayout) -> some View {
+        let docked = sidebarShown && !columns.isNarrow
+        return HStack(spacing: 0) {
+            if docked { sidebar(columns).zIndex(1) }
+            VStack(spacing: 0) {
+                TopBar(store: store, scopeName: store.activeCollection?.name ?? appState.accountDisplayName, pane: $pane)
+                    .padding(.leading, docked ? 0 : WindowMetrics.windowControlsWidth)
+                    .background(Theme.sidebarBackground)
+                content(columns, docked: docked)
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This permanently deletes every item in Recently Deleted. This can’t be undone.")
+        }
+        .overlayPreferenceValue(SearchFieldBounds.self) { bounds in
+            if store.searchPanelShown, let bounds {
+                GeometryReader { SearchPanel(store: store, field: $0[bounds]) }
+            }
+        }
+        .overlay(alignment: .leading) {
+            if !docked, !store.floatingSidebarShown, !store.draggedItemIDs.isEmpty {
+                // Items dragged to the edge bring out the hidden sidebar.
+                Color.clear
+                    .frame(width: 12)
+                    .onDrop(of: [VaultStore.dragType], isTargeted: Binding(get: { false }, set: { if $0 { store.floatingSidebarShown = true } })) { _ in false }
+                    .accessibilityHidden(true)
+            }
+            if store.floatingSidebarShown {
+                ZStack(alignment: .leading) {
+                    Color.black.opacity(0.35)
+                        .onTapGesture { store.floatingSidebarShown = false }
+                        .accessibilityHidden(true)
+                    sidebar(columns).onExitCommand { store.floatingSidebarShown = false }
+                }
+            }
         }
     }
-}
 
-/// A wide rounded search field for the toolbar, matching 1P8's prominent search
-/// (the system `.searchable` field is small and pinned to the trailing edge).
-struct ToolbarSearchField: View {
-    @Binding var text: String
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-            TextField("", text: $text, prompt: Text("Search items"))
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .focused($focused)
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
+    private func sidebar(_ columns: ColumnLayout) -> some View {
+        SidebarView(store: store, appState: appState, pane: $pane)
+            .overlay { PaneRing(isShown: ringed == .sidebar) }
+            .frame(width: columns.sidebar)
+            .overlay(alignment: .trailing) {
+                ColumnResizer(width: $sidebarWidth, shown: columns.sidebar, zoom: interface.zoom, range: ColumnLayout.sidebarRange)
+                    .offset(x: 4)
             }
+    }
+
+    private func content(_ columns: ColumnLayout, docked: Bool) -> some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: docked ? 8 : 0)
+        return HStack(spacing: 0) {
+            if !store.showsFullPage {
+                ItemListView(store: store, pane: $pane)
+                    .overlay { PaneRing(isShown: ringed == .list) }
+                    .frame(width: columns.list)
+                Theme.columnDivider
+                    .frame(width: 1)
+                    .overlay {
+                        ColumnResizer(width: $listWidth, shown: columns.list, zoom: interface.zoom, range: ColumnLayout.listRange)
+                    }
+                    .zIndex(1)
+            }
+            DetailPane(store: store, appState: appState, scroll: itemPageScroll)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .focusEffectDisabled(false)
+                .focusable(store.selectedItemID != nil && store.editorDraft == nil)
+                .focused($pane, equals: .detail)
+                .focusEffectDisabled()
+                .overlay { PaneRing(isShown: ringed == .detail) }
+                .onMoveCommand(perform: store.editorDraft != nil ? nil : { direction in
+                    switch direction {
+                    case .left: pane = .list
+                    case .up: itemPageScroll.move(by: -interface(60))
+                    case .down: itemPageScroll.move(by: interface(60))
+                    default: break
+                    }
+                })
+                .itemKeyCommands(store, isOn: store.editorDraft == nil)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .frame(width: 360)
-        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
+        .background(Theme.listBackground)
+        .clipShape(shape)
         .overlay {
+            // Only the top and left edges show; the others fall outside the window.
+            shape.strokeBorder(Theme.contentEdge, lineWidth: 1)
+                .padding([.trailing, .bottom], -1)
+                .allowsHitTesting(false)
+        }
+        .clipped()
+    }
+
+    private var sidebarToggle: some View {
+        let isShown = store.sidebarFloats ? store.floatingSidebarShown : sidebarShown
+        return Button {
+            store.toggleSidebar()
+        } label: {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 14))
+                .foregroundStyle(.primary.opacity(0.75))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isShown ? "Hide Sidebar (⇧⌘D)" : "Show Sidebar (⇧⌘D)")
+        .accessibilityLabel(isShown ? "Hide Sidebar" : "Show Sidebar")
+        // The account button shows it when the sidebar is there.
+        .popover(isPresented: Binding(get: { store.generatorShown && !isShown }, set: { store.generatorShown = $0 }), arrowEdge: .bottom) {
+            GeneratorPopover(context: .standalone)
+        }
+        .offset(x: 89, y: WindowMetrics.topBarCenter - 14)
+    }
+}
+
+/// Shows which pane the keyboard is in.
+private struct PaneRing: View {
+    let isShown: Bool
+
+    var body: some View {
+        if isShown {
             RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(focused ? Theme.accent.opacity(0.8) : Color.primary.opacity(0.12),
-                              lineWidth: focused ? 1.5 : 1)
+                .strokeBorder(Theme.focusRing, lineWidth: 2.5)
+                .padding(2)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 }
 
-/// Focus plumbing so menu commands can reach the store.
-struct VaultStoreKey: FocusedValueKey {
-    typealias Value = VaultStore
-}
+/// Every sheet, question and alert of the main window.
+private struct MainWindowDialogs: ViewModifier {
+    @Bindable var store: VaultStore
+    /// The moves that waited for the question being closed. Its buttons and its
+    /// closing may come in either order.
+    @State private var closedMoves: [() -> Void] = []
 
-extension FocusedValues {
-    var vaultStore: VaultStore? {
-        get { self[VaultStoreKey.self] }
-        set { self[VaultStoreKey.self] = newValue }
-    }
-}
-
-/// "+ New Item" chooser, mirroring 1P8's "What would you like to add?" sheet:
-/// search, a featured grid of the six everyday categories, then the rest in a
-/// two-column list.
-struct NewItemCategoryPicker: View {
-    let store: VaultStore
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var query = ""
-    @FocusState private var searchFocused: Bool
-
-    private static let featured: [PasswardsCore.Category] = [
-        .login, .secureNote, .creditCard, .identity, .password, .document,
-    ]
-    private static let others: [PasswardsCore.Category] = {
-        var rest = PasswardsCore.Category.allCases.filter { !featured.contains($0) }
-        rest.sort { $0.displayName < $1.displayName }
-        // 1P8 leads the secondary list with SSH Key.
-        if let index = rest.firstIndex(of: .sshKey) {
-            rest.remove(at: index)
-            rest.insert(.sshKey, at: 0)
-        }
-        return rest
-    }()
-
-    private func matches(_ category: PasswardsCore.Category) -> Bool {
-        query.isEmpty || category.displayName.localizedCaseInsensitiveContains(query)
-    }
-
-    private var filteredFeatured: [PasswardsCore.Category] { Self.featured.filter(matches) }
-    private var filteredOthers: [PasswardsCore.Category] { Self.others.filter(matches) }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Text("What would you like to add?")
-                .font(.system(size: 17, weight: .bold))
-                .padding(.top, 26)
-                .padding(.bottom, 16)
-
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                TextField("", text: $query, prompt: Text("Try searching anything"))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .focused($searchFocused)
-                    .onSubmit(selectFirstMatch)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Theme.fieldCardBorder, lineWidth: 1)
-            }
-            .padding(.horizontal, 70)
-            .padding(.bottom, 20)
-
-            ScrollView {
-                VStack(spacing: 0) {
-                    if !filteredFeatured.isEmpty {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
-                            ForEach(filteredFeatured) { category in
-                                FeaturedCategoryCard(category: category) { choose(category) }
-                            }
-                        }
-                        if !filteredOthers.isEmpty {
-                            Divider()
-                                .padding(.vertical, 18)
-                        }
-                    }
-                    if !filteredOthers.isEmpty {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 10) {
-                            ForEach(filteredOthers) { category in
-                                CompactCategoryRow(category: category) { choose(category) }
-                            }
-                        }
-                    }
-                    if filteredFeatured.isEmpty && filteredOthers.isEmpty {
-                        Text("No categories match “\(query)”")
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 40)
-                    }
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $store.newItemShown) { NewItemCategoryPicker(store: store) }
+            .sheet(item: $store.vaultPicker) { VaultPickerSheet(store: store, request: $0) }
+            .sheet(item: $store.collectionsSheet) { CollectionsSheet(store: store, request: $0) }
+            .sheet(isPresented: $store.profileShown) { ProfileSheet(store: store) }
+            .sheet(item: $store.vaultSheet) { sheet in
+                switch sheet {
+                case .new: NewVaultSheet(store: store)
+                case .edit(let vault): NewVaultSheet(store: store, vault: vault)
+                case .delete(let vault): DeleteVaultSheet(store: store, vault: vault)
                 }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 24)
             }
-        }
-        .frame(width: 600, height: 620)
-        .background(Theme.detailBackground)
-        .onExitCommand { dismiss() }
-        .onAppear { searchFocused = true }
+            .confirmationDialog("Save your changes first?", isPresented: isShown { !store.afterEditor.isEmpty } hide: {
+                closedMoves = store.afterEditor
+                store.afterEditor = []
+            }, titleVisibility: .visible) {
+                Button("Save") { answer(.save) }
+                Button("Discard Changes", role: .destructive) { answer(.discard) }
+                Button("Keep Editing", role: .cancel) { answer(.keepEditing) }
+            } message: {
+                Text("You’re still editing \(editedTitle).")
+            }
+            .confirmationDialog(deleteQuestion, isPresented: isShown { !store.deleteConfirmation.isEmpty } hide: {
+                store.deleteConfirmation = []
+            }, titleVisibility: .visible) {
+                let ids = store.deleteConfirmation.map(\.id)
+                Button("Delete Permanently", role: .destructive) { Task { await store.deletePermanently(itemIDs: ids) } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This can’t be undone.")
+            }
+            .alert("That didn’t work", isPresented: isShown { store.errorMessage != nil } hide: { store.errorMessage = nil }) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(store.errorMessage ?? "")
+            }
     }
 
-    private func selectFirstMatch() {
-        if let first = filteredFeatured.first ?? filteredOthers.first {
-            choose(first)
-        }
+    private func isShown(_ shown: @escaping @MainActor () -> Bool, hide: @escaping @MainActor () -> Void) -> Binding<Bool> {
+        Binding(get: shown, set: { if !$0 { hide() } })
     }
 
-    private func choose(_ category: PasswardsCore.Category) {
-        store.editorDraft = store.newItem(category: category)
-        dismiss()
+    private func answer(_ choice: VaultStore.LeaveChoice) {
+        let moves = store.afterEditor.isEmpty ? closedMoves : store.afterEditor
+        store.afterEditor = []
+        closedMoves = []
+        Task { await store.answerLeaveQuestion(choice, then: moves) }
     }
-}
 
-/// Large featured card: icon top-left, label bottom-left.
-private struct FeaturedCategoryCard: View {
-    let category: PasswardsCore.Category
-    let action: () -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
-                CategoryIconView(category: category, size: 40)
-                Spacer(minLength: 14)
-                Text(category.displayName)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-            }
-            .padding(13)
-            .frame(maxWidth: .infinity, minHeight: 96, alignment: .leading)
-            .background(hovering ? Color.primary.opacity(0.07) : Theme.fieldCard, in: RoundedRectangle(cornerRadius: 10))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(Theme.fieldCardBorder, lineWidth: 1)
-            }
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+    private var editedTitle: String {
+        let title = store.editorItem?.overview.title ?? ""
+        return title.isEmpty ? "an item" : "“\(title)”"
     }
-}
 
-/// Compact row: small icon + label, two per line.
-private struct CompactCategoryRow: View {
-    let category: PasswardsCore.Category
-    let action: () -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                CategoryIconView(category: category, size: 26)
-                Text(category.displayName)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .background(hovering ? Color.primary.opacity(0.07) : Theme.fieldCard, in: RoundedRectangle(cornerRadius: 9))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(Theme.fieldCardBorder, lineWidth: 1)
-            }
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+    private var deleteQuestion: String {
+        let items = store.deleteConfirmation
+        guard let first = items.first, items.count == 1 else { return "Delete \(items.count) items permanently?" }
+        return "Delete “\(first.overview.title.isEmpty ? "Untitled" : first.overview.title)” permanently?"
     }
 }

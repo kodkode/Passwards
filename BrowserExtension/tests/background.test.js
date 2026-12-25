@@ -1,0 +1,396 @@
+// Who may ask for what, where a captured login belongs, and the connection to the app.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { background, fakeApp, plain, EXTENSION } = require("./fake-chrome.js");
+
+const login = { itemID: "i", title: "Bank", username: "me" };
+const captured = { username: "me", password: "typed-secret", kind: "login", title: "Bank" };
+
+// An unlocked app with one login; `over` replaces single answers.
+const app = (over = {}) => (method, params) => {
+  if (method in over) return typeof over[method] === "function" ? over[method](params) : over[method];
+  return {
+    "status": { locked: false, version: 2 },
+    "credentials.query": { matches: [login] },
+    "credentials.fill": { username: "me", password: "saved-secret" },
+    "login.check": { matches: [], candidates: [], vaults: [{ id: "v", name: "Personal" }] },
+    "login.save": { savedItemID: "new" },
+    "code.fill": { code: "123456" },
+    "password.generate": { generated: "generated-secret", strength: 4 },
+    "item.icons": { icons: {} },
+  }[method] ?? {};
+};
+const callsTo = (bg, method) => bg.calls.filter(([m]) => m === method).map(([, params]) => params);
+
+test("a page only gets page commands, for its own address", async () => {
+  const bg = background({ answer: app() });
+  for (const cmd of ["query", "items", "copy-password", "copy-code", "fill-tab", "copy-generated", "lock-app", "open-app", "pair", "state", "toString"]) {
+    assert.equal((await bg.page("https://a.com/", cmd, { itemID: "i", url: "https://bank.com/" })).error, "not allowed", cmd);
+  }
+  assert.equal(bg.calls.length, 0);
+
+  await bg.page("https://a.com/x", "page-logins", { url: "https://bank.com/" });
+  assert.deepEqual(callsTo(bg, "credentials.query"), [{ url: "https://a.com/x" }]);
+  await bg.page("https://a.com/x", "fill-item", { itemID: "i", url: "https://bank.com/" });
+  assert.deepEqual(callsTo(bg, "credentials.fill"), [{ url: "https://a.com/x", itemID: "i" }]);
+});
+
+test("frames, other schemes and unknown senders get nothing", async () => {
+  const bg = background({ answer: app() });
+  const tab = { id: 1, active: true };
+  for (const sender of [
+    { url: "https://a.com/", frameId: 3, tab },
+    { url: "file:///x.html", frameId: 0, tab },
+    { frameId: 0, tab },
+    { url: "https://a.com/" },
+    { url: "https://a.com/", origin: "null", frameId: 0, tab }, // sandboxed
+    { url: "chrome-extension://another/popup.html", frameId: 0, tab },
+  ]) {
+    for (const cmd of ["page-logins", "items"]) assert.equal((await bg.send(cmd, {}, sender)).error, "not allowed", JSON.stringify(sender));
+  }
+  assert.equal(bg.calls.length, 0);
+  // The pairing page is the extension's own, although it runs in a tab.
+  assert.deepEqual(await bg.send("state", {}, { url: `${EXTENSION}pairing.html`, frameId: 0, tab }), { paired: true, locked: false, version: 2 });
+});
+
+test("a tab in the background can't ask for a fill", async () => {
+  const bg = background({ answer: app() });
+  for (const cmd of ["fill-item", "fill-item-code", "pending-fill"]) {
+    const reply = await bg.page("https://a.com/", cmd, { itemID: "i" }, { active: false });
+    assert(!reply.password && !reply.code);
+  }
+  assert.equal(bg.calls.length, 0);
+});
+
+test("a captured login stays with the page it was typed on", async () => {
+  const bg = background({ answer: app() });
+  // The tab has already moved on when the message arrives.
+  await bg.page("https://bank.com/login", "capture", { captured }, { url: "https://next.com/" });
+  const { offer } = await bg.page("https://next.com/home", "save-offer", { showsLoginForm: false });
+  assert.equal(offer.site, "bank.com");
+  assert.equal(callsTo(bg, "login.check")[0].url, "https://bank.com/login");
+
+  await bg.page("https://next.com/home", "save-login", { mode: "new", title: "Bank", username: "me", vaultID: "v" });
+  assert.deepEqual(callsTo(bg, "login.save"), [{
+    url: "https://bank.com/login", password: "typed-secret", title: "Bank", username: "me", createNew: true, vaultID: "v",
+  }]);
+  assert.deepEqual(await bg.page("https://next.com/home", "save-offer", {}), {}); // done with it
+});
+
+test("no page is ever sent the password that was typed", async () => {
+  const bg = background({ answer: app({ "login.check": { matches: [login], unchanged: false, candidates: [login], vaults: [] } }) });
+  const replies = [await bg.page("https://bank.com/", "capture", { captured })];
+  for (const cmd of ["has-capture", "save-offer", "page-logins", "save-login", "dismiss-offer"]) {
+    replies.push(await bg.page("https://bank.com/", cmd, { mode: "update", itemID: "i" }));
+  }
+  assert(!JSON.stringify([replies, bg.toTabs, bg.events]).includes("typed-secret"));
+});
+
+test("nothing to save: same password, app locked, failed sign-in, another tab, hidden site", async () => {
+  const offered = async (over, page = "https://bank.com/home", showsLoginForm = false, tab = {}) => {
+    const bg = background({ answer: app(over) });
+    await bg.page("https://bank.com/login", "capture", { captured });
+    return (await bg.page(page, "save-offer", { showsLoginForm }, tab)).offer;
+  };
+  assert(await offered({}));
+  assert.equal(await offered({ "login.check": { matches: [login], unchanged: true } }), undefined);
+  assert.equal(await offered({ "status": { locked: true, version: 2 } }), undefined);
+  assert.equal(await offered({ "login.check": { error: "too many requests" } }), undefined);
+  assert.equal(await offered({}, "https://bank.com/login", true), undefined);
+  assert(await offered({}, "https://other.com/", true)); // another site's own sign-in form
+  assert.equal(await offered({}, "https://bank.com/home", false, { id: 2 }), undefined);
+
+  const bg = background({ answer: app() });
+  await bg.page("https://bank.com/", "hide-site");
+  await bg.page("https://bank.com/login", "capture", { captured });
+  assert.deepEqual(await bg.page("https://bank.com/", "has-capture"), { captured: false });
+  assert.deepEqual(await bg.page("https://bank.com/", "page-logins"), { hidden: true });
+});
+
+test("captures expire, and an ignored offer isn't repeated", () => {
+  const { createCaptures, CAPTURE_TTL, OFFER_SEEN } = background({ answer: app() }).exports;
+  let now = 0;
+  const captures = createCaptures(() => now);
+  captures.add(1, "https://a.com/", captured);
+  const entry = captures.forPage(1, "https://a.com/home", false);
+  captures.markOffered(entry);
+  now = OFFER_SEEN - 1;
+  assert(captures.forPage(1, "https://a.com/2", false)); // a quick redirect shows it again
+  now = OFFER_SEEN + 1;
+  assert.equal(captures.forPage(1, "https://a.com/3", false), undefined);
+  captures.add(1, "https://a.com/", captured);
+  now += CAPTURE_TTL + 1;
+  assert.equal(captures.get(1), undefined);
+  // A change-password page still showing its form is not a failed sign-in.
+  captures.add(1, "https://a.com/", { ...captured, kind: "change" });
+  assert(captures.forPage(1, "https://a.com/", true));
+});
+
+test("locking forgets what was typed", async () => {
+  const bg = background({ answer: app() });
+  await bg.page("https://bank.com/login", "capture", { captured });
+  await bg.popup("lock-app");
+  assert.deepEqual(await bg.page("https://bank.com/", "has-capture"), { captured: false });
+});
+
+test("new or update: what the dialog starts with", () => {
+  const { saveOffer } = background({ answer: app() }).exports;
+  const other = { itemID: "j", title: "Bank 2", username: "you" };
+  const entry = { url: "https://bank.com/x", username: "me", password: "12345", title: "Bank", kind: "login" };
+  const offer = (e, check, last) => plain(saveOffer({ ...entry, ...e }, check, last));
+  const all = { matches: [], candidates: [login, other], vaults: [] };
+
+  assert.deepEqual([offer({}, { ...all, matches: [login] }).mode, offer({}, { ...all, matches: [login] }).itemID], ["update", "i"]);
+  assert.equal(offer({ username: "new one" }, all).mode, "new");
+  // No username on the page: the login filled just before, or else the user has to
+  // choose, so that no other login's password gets replaced.
+  assert.equal(offer({ username: "", kind: "change" }, all, "j").itemID, "j");
+  const open = offer({ username: "", kind: "change" }, all);
+  assert.deepEqual([open.mode, open.itemID], ["update", null]);
+  assert.equal(offer({ username: "", kind: "change" }, { ...all, candidates: [] }).mode, "new");
+  assert.equal(offer({ username: "someone else", kind: "change" }, all).mode, "new");
+  assert.equal(offer({ username: "someone else", kind: "change" }, all, "j").itemID, "j");
+  assert.equal(offer({ username: "" }, all).mode, "new");
+  assert.equal(offer({}, all).passwordLength, 5);
+  // An app from before version 2 sends no candidates and leaves no choice.
+  assert.equal(offer({}, { matches: [login] }).canChoose, false);
+  assert.equal(offer({}, { locked: true }), null);
+});
+
+test("the username of a two-step sign-in is remembered for the same site only", async () => {
+  const saved = async (stepURL) => {
+    const bg = background({ answer: app() });
+    await bg.page(stepURL, "remember-username", { username: "me@bank.com" });
+    await bg.page("https://bank.com/password", "capture", { captured: { ...captured, username: "" } });
+    return (await bg.page("https://bank.com/", "save-offer", {})).offer.username;
+  };
+  assert.equal(await saved("https://bank.com/login"), "me@bank.com");
+  assert.equal(await saved("https://elsewhere.com/login"), "");
+});
+
+test("step two of a sign-in lists the login picked in step one first", async () => {
+  const other = { itemID: "j", title: "Bank 2", username: "you" };
+  const bg = background({ answer: app({ "credentials.query": () => ({ matches: [login, other] }) }) });
+  const order = async (url) => (await bg.page(url, "page-logins")).matches.map((m) => m.itemID).join("");
+  assert.deepEqual(await bg.page("https://bank.com/login", "picked-login", { itemID: "j" }), {});
+  assert.equal(await order("https://bank.com/password"), "ji");
+  assert.equal(await order("https://elsewhere.com/"), "ij");
+  await bg.page("https://bank.com/login", "picked-login", { itemID: "not one of its logins" });
+  assert.equal(await order("https://bank.com/password"), "ji");
+  assert.equal(callsTo(bg, "credentials.fill").length, 0);
+});
+
+test("Open & Fill opens the website only after the app agreed, and sees no secret", async () => {
+  let reply = { locked: false };
+  const bg = background({ answer: app({ "app.open": () => reply }) });
+  assert.deepEqual(await bg.popup("open-fill", { itemID: "i", url: "https://bank.com/" }), { filled: true });
+  assert.deepEqual(bg.calls, [["app.open", { action: "fill", itemID: "i", url: "https://bank.com/" }]]);
+  assert.deepEqual(bg.opened, ["https://bank.com/"]);
+  for (reply of [{ error: "not approved in Passwards" }, { locked: true }]) {
+    await bg.popup("open-fill", { itemID: "i", url: "https://bank.com/" });
+    assert.equal(bg.badge, "!");
+  }
+  assert.equal(bg.opened.length, 1);
+  for (const cmd of ["open-fill", "set-favorite", "hidden-sites", "show-all-sites"]) {
+    assert.equal((await bg.page("https://a.com/", cmd, { itemID: "i", url: "https://bank.com/" })).error, "not allowed");
+  }
+});
+
+test("hidden websites can be listed and shown again", async () => {
+  const bg = background({ answer: app() });
+  for (const site of ["https://a.com/x", "https://b.com/"]) await bg.page(site, "hide-site");
+  assert.deepEqual(await bg.popup("hidden-sites"), { sites: ["https://a.com", "https://b.com"] });
+  await bg.popup("set-site-hidden", { url: "https://a.com", hidden: false });
+  assert.deepEqual(await bg.popup("hidden-sites"), { sites: ["https://b.com"] });
+  await bg.popup("show-all-sites");
+  assert.deepEqual(await bg.popup("hidden-sites"), { sites: [] });
+});
+
+test("the popup's fill goes to the tab with the origin that was approved", async () => {
+  const bg = background({ answer: app({ "credentials.fill": ({ itemID }) => (itemID === "i" ? { username: "me", password: "p" } : { error: "not approved in Passwards" }) }) });
+  assert((await bg.popup("fill-tab", { tabId: 7, url: "https://a.com/x?y", itemID: "i" })).filled);
+  assert.deepEqual(bg.toTabs, [[7, { cmd: "fill-form", origin: "https://a.com", username: "me", password: "p" }]]);
+  assert.equal(bg.badge, "");
+  assert.equal((await bg.popup("fill-tab", { tabId: 7, url: "https://a.com/x", itemID: "no" })).error, "not approved in Passwards");
+  assert.equal(bg.toTabs.length, 1);
+  assert.equal(bg.badge, "!");
+});
+
+test("copies are made by the app: no secret comes back", async () => {
+  const bg = background({ answer: app({ "credentials.copy": {}, "code.copy": {} }) });
+  assert.deepEqual(await bg.popup("copy-password", { itemID: "i" }), {});
+  assert.deepEqual(await bg.popup("copy-code", { itemID: "i" }), {});
+  assert.deepEqual(bg.calls, [["credentials.copy", { itemID: "i" }], ["code.copy", { itemID: "i" }]]);
+});
+
+test("the fill shortcut says so when there was nothing to fill", async () => {
+  const bg = background({ answer: app() });
+  await bg.command("fill-login", { id: 5 });
+  assert.deepEqual([bg.toTabs, bg.badge], [[[5, { cmd: "shortcut-fill" }]], ""]);
+  bg.tabReply = false;
+  await bg.command("fill-login", { id: 5 });
+  assert.equal(bg.badge, "!");
+});
+
+test("a generated password counts as used only if the page took it", async () => {
+  const bg = background({ answer: app({ status: { locked: false, version: 3 } }) });
+  await bg.popup("state");
+  const fill = () => bg.popup("fill-generated", { tabId: 5, url: "https://a.com/", password: "generated-secret" });
+  bg.tabReply = { filled: false, reason: "no new-password field on this page" };
+  await fill();
+  assert.deepEqual(callsTo(bg, "password.used"), []);
+  bg.tabReply = { filled: true };
+  await fill();
+  assert.deepEqual(callsTo(bg, "password.used"), [{ password: "generated-secret" }]);
+});
+
+test("suggested passwords follow the saved settings and the page's limit, but are never PINs", async () => {
+  const bg = background({ answer: app() });
+  bg.store.recipe = { kind: "pin", length: 6 };
+  assert.deepEqual(await bg.page("https://a.com/", "suggest-password", { maxLength: 16 }), { password: "generated-secret" });
+  assert.deepEqual(callsTo(bg, "password.generate"), [{ recipe: { kind: "smart", maxLength: 16 } }]);
+});
+
+test("the popup reads the whole list, page by page", async () => {
+  const bg = background({ answer: app({ "credentials.query": ({ offset }) => (offset === 0
+    ? { matches: [{ itemID: "1" }], next: 1, vaults: [{ id: "v", name: "P" }] } : { matches: [{ itemID: "2" }], vaults: [{ id: "v", name: "P" }] }) }) });
+  await bg.popup("state");
+  assert.deepEqual((await bg.popup("items")).matches.map((m) => m.itemID), ["1", "2"]);
+});
+
+test("an app from before version 2 is only asked what it knows", async () => {
+  const bg = background({ answer: app({ status: { locked: false } }) });
+  assert.equal((await bg.popup("state")).version, 1);
+  await bg.popup("items");
+  await bg.page("https://bank.com/", "page-logins");
+  await bg.page("https://bank.com/login", "capture", { captured });
+  await bg.page("https://bank.com/", "save-offer", {});
+  await bg.page("https://bank.com/", "save-login", { mode: "update", itemID: "i" });
+  const known = ["status", "credentials.query", "credentials.fill", "credentials.copy", "login.check", "login.save", "fill.pending"];
+  assert.deepEqual(bg.calls.map(([m]) => m).filter((m) => !known.includes(m)), []);
+  assert.equal(callsTo(bg, "login.save")[0].itemID, undefined);
+});
+
+test("not paired: pages stay quiet", async () => {
+  const bg = background({ answer: app(), paired: false });
+  assert.deepEqual(await bg.page("https://a.com/", "page-logins"), { paired: false });
+  assert.deepEqual(await bg.page("https://a.com/", "pending-fill"), {});
+  assert.equal(bg.calls.length, 0);
+});
+
+test("browser names", () => {
+  const { browserName } = background({ answer: app() }).exports;
+  const brands = (...names) => ({ brands: names.map((brand) => ({ brand })) });
+  assert.equal(browserName(brands("Not;A=Brand", "Chromium", "Google Chrome")), "Google Chrome");
+  assert.equal(browserName(brands("Brave", "Chromium")), "Brave");
+  assert.equal(browserName(brands("Microsoft Edge", "Chromium")), "Microsoft Edge");
+  assert.equal(browserName(brands("Chromium")), "Chromium");
+  assert.equal(browserName({ userAgent: "Mozilla/5.0 (Macintosh) Version/18.4 Safari/605.1.15" }), "Safari");
+  assert.equal(browserName({ userAgent: "Mozilla/5.0 Chrome/140 Safari/537" }), undefined);
+  assert.equal(browserName(), undefined);
+});
+
+// ------------------------------------------------- over a real connection
+
+test("the pairing commitment matches the app's", async () => {
+  const bg = background({ app: fakeApp() });
+  assert.equal(await bg.run("pairingCommitment(new Uint8Array(32).fill(1))"), "H0AtgopWokI+HiuOxmhJ8UkRMfQKL8tp2UD42uIpXBE=");
+});
+
+test("pair, talk, get disconnected in the app, pair again", async () => {
+  const passwards = fakeApp(app());
+  const bg = background({ app: passwards, paired: false });
+  assert.deepEqual(await bg.popup("state"), { paired: false });
+  assert.deepEqual(await bg.popup("pair"), { ok: true });
+  assert.match(bg.events[0].code, /^\d{6}$/);
+  assert.deepEqual(await bg.popup("state"), { paired: true, locked: false, version: 2 });
+  assert.deepEqual((await bg.popup("query", { url: "https://a.com/" })).matches, [login]);
+
+  passwards.pairings.clear(); // "Disconnect" in Settings
+  passwards.refuseNext = true;
+  assert.deepEqual(await bg.popup("state"), { paired: false });
+  assert.equal(bg.store.pairingSecret, undefined);
+  assert.deepEqual(await bg.popup("pair"), { ok: true });
+  assert.equal((await bg.popup("state")).paired, true);
+});
+
+test("pairing fails when the app's key isn't the one it committed to, or the user declines", async () => {
+  for (const [setting, error] of [["swapKey", /tampered/], ["approves", /rejected/]]) {
+    const passwards = Object.assign(fakeApp(app()), { swapKey: null, [setting]: setting === "swapKey" });
+    const bg = background({ app: passwards, paired: false });
+    assert.match((await bg.popup("pair")).error, error);
+    assert.equal(bg.store.pairingSecret, undefined);
+    if (setting === "swapKey") assert.equal(bg.events.length, 0); // no code to compare
+  }
+});
+
+test("two requests at once share one session and stay in order", async () => {
+  const passwards = fakeApp(app());
+  const bg = background({ app: passwards, paired: false });
+  await bg.popup("pair");
+  passwards.hellos.length = 0;
+  const replies = await Promise.all([bg.popup("state"), bg.popup("query", { url: "https://a.com/" }), bg.popup("copy-code", { itemID: "i" })]);
+  assert(replies.every((reply) => !reply.error));
+  assert.equal(passwards.hellos.length, 1);
+});
+
+test("a refused request is repeated, one that may have been carried out is not", async () => {
+  const passwards = fakeApp(app());
+  const bg = background({ app: passwards, paired: false });
+  await bg.popup("pair");
+  await bg.popup("state");
+
+  passwards.refuseNext = true; // the app never saw it
+  assert.equal((await bg.popup("fill-tab", { tabId: 1, url: "https://a.com/", itemID: "i" })).filled, true);
+
+  let drops = 0;
+  passwards.answer = (method, request) => (method === "credentials.fill" ? (drops += 1, "drop") : app()(method, request));
+  assert((await bg.popup("fill-tab", { tabId: 1, url: "https://a.com/", itemID: "i" })).error);
+  assert.equal(drops, 1); // Touch ID must not be asked a second time
+  assert.equal((await bg.popup("state")).paired, true); // and the next request works
+});
+
+// A paired extension whose app isn't running.
+async function closedApp() {
+  const passwards = fakeApp(app());
+  const bg = background({ app: passwards, paired: false });
+  assert.deepEqual(await bg.popup("pair"), { ok: true });
+  passwards.running = false;
+  return { passwards, bg };
+}
+
+test("a page never opens the app by itself, only a click does", async () => {
+  const clicked = ["fill-item", "fill-item-code", "save-login", "unlock"];
+  const { bg: any } = await closedApp();
+  for (const cmd of any.run("Object.keys(PAGE_COMMANDS)").filter((cmd) => !clicked.includes(cmd))) {
+    const { passwards, bg } = await closedApp();
+    bg.run("appVersion = 3");
+    if (cmd === "save-offer") await bg.page("https://a.com/", "capture", { captured });
+    await bg.page("https://a.com/", cmd, { itemID: "i", password: "x", captured });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(passwards.launches, 0, cmd);
+  }
+  for (const cmd of ["fill-item", "unlock"]) {
+    const { passwards, bg } = await closedApp();
+    await bg.page("https://a.com/", cmd, { itemID: "i" });
+    assert.equal(passwards.launches, 1, cmd);
+  }
+});
+
+test("the popup opens the app, but locking it doesn't", async () => {
+  const { passwards, bg } = await closedApp();
+  await bg.popup("lock-app");
+  assert.equal(passwards.launches, 0);
+  assert.equal((await bg.popup("state")).paired, true);
+  assert.equal(passwards.launches, 1);
+});
+
+test("a click opens the app even while a page is asking in vain", async () => {
+  const { passwards, bg } = await closedApp();
+  const page = bg.run('rpc("status", {}, PASSIVE).then(() => "", (error) => error.message)');
+  assert(bg.run("starting && !starting.launch")); // the page's is under way
+  const popup = await bg.popup("state");
+  assert.match(await page, /running/);
+  assert.equal(popup.paired, true);
+  assert.equal(passwards.launches, 1);
+});

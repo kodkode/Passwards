@@ -7,57 +7,213 @@ enum SidebarFilter: Hashable {
     case allItems
     case favorites
     case watchtower
+    case developer
     case category(PasswardsCore.Category)
     case tag(String)
     case vault(String)
     case archive
     case trash
+    /// The results list of a search.
+    case search(String)
+    /// Items just moved to another vault, for the notice's View button.
+    case moved([String])
+    /// Changes iCloud doesn't have yet, while syncing doesn't work.
+    case unsent
 }
 
 enum SortKey: String, CaseIterable, Identifiable {
     case title = "Title"
-    case dateEdited = "Date Edited"
     case dateCreated = "Date Created"
+    case dateEdited = "Date Modified"
+    case mostUsed = "Frequently Used"
+    case lastUsed = "Recently Used"
     var id: String { rawValue }
+
+    /// The two directions, the usual one first.
+    var directions: (String, String) {
+        switch self {
+        case .title: ("A to Z", "Z to A")
+        case .dateCreated, .dateEdited: ("Newest First", "Oldest First")
+        case .mostUsed: ("Most Used First", "Least Used First")
+        case .lastUsed: ("Most Recent First", "Least Recent First")
+        }
+    }
 }
 
-/// Unlock-time cache of decrypted overviews plus all item mutations.
-/// Every mutation goes through the repository (encrypting) and then refreshes
-/// the in-memory summaries.
+/// Unlock-time cache of decrypted overviews, what the main window shows, and all
+/// item mutations. Every mutation goes through the repository (encrypting) and then
+/// refreshes the in-memory summaries.
+///
+/// Split by topic: `+Navigation` (places, selection, history), `+Lists` (what the
+/// middle column shows), `+Editor`, `+Search`, `+Items`, `+Vaults` and
+/// `+Collections`. Setters are internal for those files; views change state through
+/// the functions there.
 @Observable
 final class VaultStore {
-    private(set) var vaults: [Vault] = []
-    private(set) var summaries: [ItemSummary] = []
+    // MARK: Data
 
-    var sidebarSelection: SidebarFilter = .allItems
-    var selectedItemID: String?
-    var searchText = ""
-    var categoryFilter: PasswardsCore.Category?
-    var sortKey: SortKey = .dateEdited   // 1P8 default: newest first, month groups
-    var sortAscending = true
+    /// Everything in the account. What the window shows is limited to the chosen
+    /// collection: use `scopedVaults` and `scopedSummaries` for that.
+    var vaults: [Vault] = [] { didSet { updateScope() } }
+    var summaries: [ItemSummary] = [] {
+        didSet {
+            summariesByID = Dictionary(summaries.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+            updateScope()
+        }
+    }
+    private(set) var summariesByID: [String: ItemSummary] = [:]
+
+    var collections: [VaultCollection] = [] { didSet { updateScope() } }
+    /// The collection the window is limited to; nil shows every vault.
+    var activeCollectionID: String? { didSet { updateScope() } }
+    /// The vaults of that collection; nil means all. Quick Access uses it too.
+    private(set) var scopeVaultIDs: Set<String>?
+    private(set) var scopedSummaries: [ItemSummary] = []
+    /// Tags of items in scope that are neither archived nor deleted.
+    private(set) var allTags: [String] = []
+
+    /// False from the unlock until the items are there, so nothing says "No items".
+    private(set) var isLoaded = false
+    /// Items whose data is damaged, with the vault each is in. Lists leave them out.
+    private(set) var unreadableItems: [String: String] = [:]
+    private(set) var loadFailed = false
+    @ObservationIgnored private var loadsStarted = 0
+    @ObservationIgnored private var loadShown = 0
+    /// How often and when items were used on this Mac.
+    var usage: [String: ItemUsage] = [:] { didSet { listVersion += 1 } }
+    /// Items with changes iCloud doesn't have, while syncing has a problem.
+    var unsentItemIDs: Set<String> = []
+    let watchtower: WatchtowerState
+
+    // MARK: What the window shows
+
+    /// The sidebar row. Views read `sidebarSelection`.
+    var filter: SidebarFilter = .allItems
+    var selection = ListSelection() {
+        didSet { if selection.ids != oldValue.ids { revealedItemIDs.subtract(oldValue.ids) } }
+    }
+    var currentPlace = Place()
+    var backPlaces: [Place] = []
+    var forwardPlaces: [Place] = []
+    /// Set once the saved place is back after an unlock; nothing is saved before that.
+    @ObservationIgnored var placeRestored = false
+    @ObservationIgnored let savedState = SavedStateWriter()
+
+    var categoryFilter: PasswardsCore.Category? { didSet { pruneSelection() } }
+    /// The list header's own "find in this list" text.
+    var listFilterText = "" { didSet { pruneSelection() } }
+    var listFilterShown = false
+    var sortKey = SortKey(rawValue: UserDefaults.standard.string(forKey: "itemSortKey") ?? "") ?? .dateEdited {
+        didSet { UserDefaults.standard.set(sortKey.rawValue, forKey: "itemSortKey") }
+    }
+    /// Whether the list has the usual direction for its sort (A to Z, newest first…).
+    var sortAscending = UserDefaults.standard.object(forKey: "itemSortUsual") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(sortAscending, forKey: "itemSortUsual") }
+    }
+    /// ⌘R: items whose page shows its passwords, until another item is opened.
+    var revealedItemIDs: Set<String> = []
+    @ObservationIgnored let optionReveal = OptionReveal()
+    /// Changed through `fold`, which also saves it.
+    var foldedTags: Set<String> = []
+
+    /// The window is too narrow for the sidebar, so it opens over the content.
+    var sidebarFloats = false
+    var floatingSidebarShown = false
+    var newItemShown = false
+    var vaultSheet: VaultSheet?
+    var profileShown = false
+    /// The items chosen in Profile, by category.
+    var profile: [String: String] = [:]
+    var accountMenuShown = false
+    var collectionsSheet: CollectionsRequest?
+    var generatorShown = false
+    /// Which vault picker is open, if any.
+    var vaultPicker: VaultPickerRequest?
+    /// Items waiting for the "delete permanently" confirmation.
+    var deleteConfirmation: [ItemSummary] = []
+    var toast: Toast?
+    /// A failed write, shown as an alert by the main window.
+    var errorMessage: String?
+    /// The items being dragged from the list. The drag itself carries only their IDs.
+    var draggedItemIDs: [String] = []
+
+    // MARK: Search
+
+    var searchText = "" { didSet { searchHighlight = nil } }
+    /// The results under the search field are open.
+    var searchPanelShown = false
+    /// The row of that panel picked with the arrow keys; nil = the first.
+    var searchHighlight: Int?
+    /// Goes up to ask the search field to take the keyboard.
+    var searchFocusRequests = 0
+    /// Goes up to ask the item list to take the keyboard.
+    var listFocusRequests = 0
+    /// Goes up to ask the "find in this list" field to take the keyboard.
+    var findFocusRequests = 0
+    var searchIndex = SearchIndex() {
+        didSet {
+            hitCache = [:]
+            listVersion += 1
+        }
+    }
+    /// Results by search text.
+    @ObservationIgnored var hitCache: [String: [SearchHit]] = [:]
+    @ObservationIgnored var indexing: Task<Void, Never>?
+    /// Items opened from a search, and what was searched for, most recent first.
+    var recentlyFoundIDs: [String] = []
+    var recentSearches: [String] = []
+
+    /// Goes up when what the lists are made of changes (see `+Lists`).
+    var listVersion = 0
+    @ObservationIgnored var listCache: (key: ListKey, list: [ItemSummary])?
+    @ObservationIgnored var visibleCache: (key: VisibleKey, list: [ItemSummary])?
+
+    // MARK: Editor
 
     /// When set, the detail pane shows the editor. `editorPrevious` is the
-    /// pre-edit snapshot (nil = creating a new item), used for password history.
+    /// pre-edit snapshot (nil = creating a new item) that a save is merged against.
+    /// Change them only through `beginEditing` / `beginNewItem` / `endEditing`, so
+    /// the two can't get out of step.
+    var developerPage = DeveloperPage.home
     var editorDraft: VaultItem?
     var editorPrevious: VaultItem?
+    /// The open editor holds a draft recovered after a lock or quit.
+    var editorResumed = false
+    var editorContentChanged = false
+    /// The draft as typed so far. Not observed: the editor works on its own copy, and
+    /// this is what a rebuilt editor or "Save" in the leave question starts from.
+    @ObservationIgnored var editorCurrent: VaultItem?
+    var isSavingEditor = false
+    /// What to do once the user has decided about the open edit; empty = not asking.
+    var afterEditor: [() -> Void] = []
 
     /// Files picked in the editor for `.file` fields, keyed by field ID.
     /// Encrypted and attached when the item is saved (the item row must exist
     /// before attachments can reference it).
     var pendingAttachments: [UUID: URL] = [:]
 
-    var attachments: AttachmentStore? { appState.attachmentStore }
+    /// Writes run one after another (see `perform`).
+    @ObservationIgnored var isWriting = false
+    @ObservationIgnored var waitingWrites: [CheckedContinuation<Void, Never>] = []
 
-    private let appState: AppState
-    let watchtower: WatchtowerState
+    let appState: AppState
 
     init(appState: AppState) {
         self.appState = appState
-        self.watchtower = WatchtowerState(appState: appState)
+        watchtower = WatchtowerState(appState: appState)
     }
 
-    private var items: ItemRepository? { appState.itemRepository }
-    private var vaultRepo: VaultRepository? { appState.vaultRepository }
+    var attachments: AttachmentStore? { appState.attachmentStore }
+    var items: ItemRepository? { appState.itemRepository }
+    var vaultRepo: VaultRepository? { appState.vaultRepository }
+
+    /// An error can quote a file's name or other contents, so only its kind can be read in the log.
+    static func logFailure(_ action: String, _ error: Error) {
+        Logger(subsystem: "com.michael.passwards", category: "vault-store").error(
+            "\(action, privacy: .public) failed: \(error.kindForLog, privacy: .public) \(String(describing: error), privacy: .private)")
+    }
+
+    // MARK: Loading and locking
 
     func load() async {
         // Decryption requires the unlocked key store. Sync delivers remote
@@ -65,15 +221,33 @@ final class VaultStore {
         // while the vault is locked — decrypting then fails, and a locked vault
         // simply has nothing to load.
         guard appState.phase == .unlocked else { return }
+        loadsStarted += 1
+        let number = loadsStarted
         do {
-            vaults = try await vaultRepo?.allVaults() ?? []
-            summaries = try await items?.allSummaries() ?? []
+            guard let loaded = try await appState.core.whileUnlocked({
+                (vaults: try await vaultRepo?.allVaults() ?? [], items: try await items?.readSummaries(),
+                 collections: await loadCollections(), state: placeRestored ? nil : await SavedState(appState.core))
+            }), number > loadShown else { return } // a later load was faster
+            loadShown = number
+            vaults = loaded.vaults
+            summaries = loaded.items?.values ?? []
+            unreadableItems = loaded.items?.unreadable ?? [:]
+            collections = loaded.collections
+            isLoaded = true
+            loadFailed = false
+            updateSearchIndex()
+            restore(loaded.state)
+            dropDeletedFromView()
+            watchtower.itemsLoaded(summaries)
+            optionReveal.start(self)
+            ItemPictures.shared.load(for: summaries, from: appState.core)
+            await updateUnsent()
         } catch {
             // A lock/unlock race or a single undecryptable record (e.g. a
             // foreign/corrupt CloudKit record) must never crash a password
             // manager. Log and keep whatever state we already had.
-            Logger(subsystem: "com.michael.passwards", category: "vault-store")
-                .error("VaultStore.load failed: \(String(describing: error), privacy: .public)")
+            Self.logFailure("load", error)
+            if appState.phase == .unlocked { loadFailed = true }
         }
     }
 
@@ -82,273 +256,144 @@ final class VaultStore {
         appState.sync.kick()
     }
 
+    /// Reload from disk without pushing (used when remote changes arrive).
+    func reloadFromRemote() async {
+        await load()
+    }
+
     /// Drops every piece of decrypted/sensitive state so locking the vault
     /// actually sheds secrets from memory. Called from `AppState.lock()`; the
     /// next unlock re-runs `load()`. Without this the shared store keeps
     /// decrypted overviews (titles, usernames, URLs) — and, if locked mid-edit,
     /// a full plaintext item including its password — resident after lock.
     func clearSecrets() {
+        placeRestored = false // first: what is emptied below must not be saved
+        savedState.clear()
+        optionReveal.stop()
+        ItemPictures.shared.clear()
         vaults = []
         summaries = []
-        editorDraft = nil
-        editorPrevious = nil
-        pendingAttachments = [:]
-        selectedItemID = nil
+        collections = []
+        activeCollectionID = nil
+        collectionsSheet = nil
+        accountMenuShown = false
+        unsentItemIDs = []
+        unreadableItems = [:]
+        isLoaded = false
+        loadFailed = false
+        usage = [:]
+        dropEditor()
+        afterEditor = []
+        errorMessage = nil
+        toast = nil
+        vaultPicker = nil
+        deleteConfirmation = []
+        draggedItemIDs = []
+        newItemShown = false
+        vaultSheet = nil
+        profileShown = false
+        profile = [:]
+        floatingSidebarShown = false
+        generatorShown = false
+        revealedItemIDs = []
+        foldedTags = []
+
+        indexing?.cancel()
+        indexing = nil
+        searchIndex = SearchIndex()
         searchText = ""
+        searchPanelShown = false
+        recentlyFoundIDs = []
+        recentSearches = []
+
+        backPlaces = []
+        forwardPlaces = []
+        currentPlace = Place()
+        filter = .allItems
+        selection = ListSelection()
+        listFilterText = ""
+        listFilterShown = false
         categoryFilter = nil
-        sidebarSelection = .allItems
+        listCache = nil
+        visibleCache = nil
         watchtower.clear()
     }
 
-    /// Reload from disk without pushing (used when remote changes arrive).
-    func reloadFromRemote() async {
-        await load()
+    /// Everything the window shows is worked out from this, so nothing outside the
+    /// chosen collection can slip into a list, the tags or a search.
+    private func updateScope() {
+        let scope = activeCollection.map { collection in Set(vaults.map(\.id).filter(collection.contains(vaultID:))) }
+        if scope != scopeVaultIDs { scopeVaultIDs = scope }
+        scopedSummaries = scope.map { scope in summaries.filter { scope.contains($0.vaultID) } } ?? summaries
+        let tags = Set(scopedSummaries.lazy.filter(\.isActive).flatMap(\.overview.tags)).sorted(by: TagTree.precedes)
+        if tags != allTags { allTags = tags }
+        hitCache = [:]
+        listVersion += 1
     }
 
-    // MARK: Derived collections
+    func summary(_ id: String) -> ItemSummary? { summariesByID[id] }
 
-    var allTags: [String] {
-        Array(Set(summaries.filter { $0.trashedAt == nil && !$0.overview.isArchived }.flatMap(\.overview.tags))).sorted()
+    // MARK: Toasts
+
+    /// A short notice at the bottom of the window, with an optional Undo button.
+    func showToast(_ message: String, undo: (() async -> Void)? = nil) {
+        showToast(message, actions: undo.map { [.undo($0)] } ?? [])
     }
 
-    var trashCount: Int { summaries.lazy.filter { $0.trashedAt != nil }.count }
-
-    func vaultName(_ id: String) -> String {
-        vaults.first(where: { $0.id == id })?.attributes.name ?? "Vault"
-    }
-
-    /// The active sidebar selection mapped to the shared, navigation-free
-    /// `VaultFilter`. The Watchtower case is resolved to its flagged item IDs here
-    /// (that's the only macOS-specific part) so `VaultQuery` stays Watchtower-free.
-    private var currentFilter: VaultFilter {
-        switch sidebarSelection {
-        case .allItems: return .allItems
-        case .favorites: return .favorites
-        case .watchtower:
-            let flagged: Set<String>
-            if let focus = watchtower.focus {
-                flagged = watchtower.report.items(for: focus)
-            } else {
-                flagged = WatchtowerCheck.allCases.reduce(into: Set<String>()) {
-                    $0.formUnion(watchtower.report.items(for: $1))
-                }
-            }
-            return .flagged(flagged)
-        case .category(let c): return .category(c)
-        case .tag(let t): return .tag(t)
-        case .vault(let id): return .vault(id)
-        case .archive: return .archive
-        case .trash: return .trash
+    func showToast(_ message: String, actions: [Toast.Action]) {
+        guard appState.phase == .unlocked else { return }
+        let toast = Toast(message: message, actions: actions, window: ToastWindows.inFront)
+        self.toast = toast
+        AccessibilityNotification.Announcement(message).post()
+        Task {
+            try? await Task.sleep(for: .seconds(actions.isEmpty ? 2.5 : 6))
+            closeToast(toast.id)
         }
     }
 
-    private var currentSortKey: VaultSortKey {
-        switch sortKey {
-        case .title: return .title
-        case .dateEdited: return .dateEdited
-        case .dateCreated: return .dateCreated
+    func closeToast(_ id: UUID) {
+        if toast?.id == id { toast = nil }
+    }
+}
+
+struct Toast: Identifiable {
+    let id = UUID()
+    let message: String
+    var actions: [Action] = []
+    /// Where it shows (see `ToastWindows`); nil is the main window.
+    var window: ObjectIdentifier?
+
+    struct Action {
+        let title: String
+        let run: () async -> Void
+
+        static func undo(_ run: @escaping () async -> Void) -> Action { Action(title: "Undo", run: run) }
+    }
+}
+
+enum VaultSheet: Identifiable {
+    case new
+    case edit(Vault)
+    case delete(Vault)
+
+    var id: String {
+        switch self {
+        case .new: "new"
+        case .edit(let vault): "edit " + vault.id
+        case .delete(let vault): "delete " + vault.id
         }
     }
+}
 
-    /// Items shown for the current sidebar selection + search + filter + sort.
-    var visibleSummaries: [ItemSummary] {
-        VaultQuery.filteredSorted(
-            summaries, filter: currentFilter, search: searchText,
-            categoryFilter: categoryFilter, sortKey: currentSortKey, ascending: sortAscending
-        )
-    }
+/// The move and duplicate dialogs share one sheet.
+struct VaultPickerRequest: Identifiable {
+    enum Purpose { case move, duplicate }
+    let id = UUID()
+    let purpose: Purpose
+    let itemIDs: [String]
+}
 
-    /// List sections: grouped by month for date sorts (like 1P8), flat for title sort.
-    var groupedSummaries: [(header: String?, items: [ItemSummary])] {
-        VaultQuery.grouped(visibleSummaries, sortKey: currentSortKey)
-    }
-
-    var listTitle: String {
-        switch sidebarSelection {
-        case .allItems: "All Items"
-        case .favorites: "Favorites"
-        case .watchtower: "Watchtower"
-        case .category(let c): c.displayName
-        case .tag(let t): t
-        case .vault(let id): vaultName(id)
-        case .archive: "Archive"
-        case .trash: "Recently Deleted"
-        }
-    }
-
-    // MARK: Item CRUD
-
-    /// Computes the derived overview bits (subtitle, strength, OTP flag) that
-    /// keep list and Watchtower fast without decrypting details. Delegates to the
-    /// shared, unit-tested `VaultQuery` so macOS and iOS derive identical overviews.
-    static func reconcileOverview(_ item: inout VaultItem) {
-        VaultQuery.reconcileOverview(&item)
-    }
-
-    func newItem(category: PasswardsCore.Category, vaultID: String? = nil) -> VaultItem {
-        let targetVault = vaultID
-            ?? { if case .vault(let id) = sidebarSelection { return id } else { return nil } }()
-            ?? vaults.first?.id
-            ?? ""
-        var item = VaultItem(vaultID: targetVault)
-        item.overview.category = category
-        item.details = ItemDetails(sections: CategoryTemplates.template(for: category))
-        if case .tag(let tag) = sidebarSelection {
-            item.overview.tags = [tag]
-        }
-        return item
-    }
-
-    func create(_ item: VaultItem) async {
-        var item = item
-        Self.reconcileOverview(&item)
-        do {
-            try await items?.create(item)
-            if try await attachPendingFiles(to: &item) {
-                try await items?.update(item)
-            }
-            await refresh()
-            selectedItemID = item.id
-        } catch {
-            assertionFailure("create failed: \(error)")
-        }
-    }
-
-    /// Clones an item into the same vault: new ID, "(copy)" title, not a
-    /// favorite, fresh timestamps. Attachment references are dropped (files are
-    /// stored per originating item), and the new item is selected.
-    func duplicate(itemID: String) async {
-        guard let original = await item(id: itemID) else { return }
-        var overview = original.overview
-        overview.title = (overview.title.isEmpty ? "Untitled" : overview.title) + " (copy)"
-        overview.isFavorite = false
-        var details = original.details
-        for s in details.sections.indices {
-            for f in details.sections[s].fields.indices where details.sections[s].fields[f].kind == .file {
-                details.sections[s].fields[f].value = ""
-            }
-        }
-        await create(VaultItem(vaultID: original.vaultID, overview: overview, details: details))
-    }
-
-    /// Encrypts files picked in the editor and writes their attachment IDs
-    /// into the corresponding `.file` fields. Returns true if anything changed.
-    private func attachPendingFiles(to item: inout VaultItem) async throws -> Bool {
-        guard !pendingAttachments.isEmpty, let attachments else { return false }
-        var changed = false
-        for (sectionIndex, section) in item.details.sections.enumerated() {
-            for (fieldIndex, field) in section.fields.enumerated() {
-                guard field.kind == .file, let url = pendingAttachments[field.id] else { continue }
-                let data = try Data(contentsOf: url)
-                let attachmentID = try await attachments.add(data: data, filename: url.lastPathComponent, itemID: item.id)
-                item.details.sections[sectionIndex].fields[fieldIndex].value = attachmentID
-                changed = true
-            }
-        }
-        pendingAttachments.removeAll()
-        return changed
-    }
-
-    /// Saves an edit; appends password history when the primary password changed.
-    func save(_ item: VaultItem, previous: VaultItem?) async {
-        var item = item
-        _ = try? await attachPendingFiles(to: &item)
-        if let oldPassword = previous?.details.firstField(withPurpose: .password)?.value,
-           let newPassword = item.details.firstField(withPurpose: .password)?.value,
-           !oldPassword.isEmpty, oldPassword != newPassword {
-            item.details.passwordHistory.append(PasswordHistoryEntry(value: oldPassword, replacedAt: Date()))
-            if item.details.passwordHistory.count > 50 {
-                item.details.passwordHistory.removeFirst(item.details.passwordHistory.count - 50)
-            }
-        }
-        Self.reconcileOverview(&item)
-        do {
-            try await items?.update(item)
-            await refresh()
-        } catch {
-            assertionFailure("save failed: \(error)")
-        }
-    }
-
-    func item(id: String) async -> VaultItem? {
-        try? await items?.item(id: id)
-    }
-
-    /// 1P8's "Open & Fill": open the site and let the browser extension
-    /// fill + submit the login automatically.
-    func openAndFill(itemID: String, urlString: String) {
-        appState.browserBridge?.openAndFill(itemID: itemID, urlString: urlString)
-    }
-
-    func toggleFavorite(_ summary: ItemSummary) async {
-        var overview = summary.overview
-        overview.isFavorite.toggle()
-        try? await items?.updateOverview(overview, itemID: summary.id)
-        await refresh()
-    }
-
-    func setArchived(_ archived: Bool, summary: ItemSummary) async {
-        var overview = summary.overview
-        overview.isArchived = archived
-        try? await items?.updateOverview(overview, itemID: summary.id)
-        await refresh()
-    }
-
-    func moveToTrash(_ summary: ItemSummary) async {
-        await moveToTrash(itemID: summary.id)
-    }
-
-    func moveToTrash(itemID: String) async {
-        try? await items?.moveToTrash(itemID: itemID)
-        if selectedItemID == itemID { selectedItemID = nil }
-        await refresh()
-    }
-
-    func restoreFromTrash(_ summary: ItemSummary) async {
-        try? await items?.restoreFromTrash(itemID: summary.id)
-        await refresh()
-    }
-
-    func deletePermanently(_ summary: ItemSummary) async {
-        try? await items?.deletePermanently(itemID: summary.id)
-        if selectedItemID == summary.id { selectedItemID = nil }
-        await refresh()
-    }
-
-    func emptyTrash() async {
-        try? await items?.emptyTrash()
-        if case .trash = sidebarSelection { selectedItemID = nil }
-        await refresh()
-    }
-
-    func move(itemID: String, toVault vaultID: String) async {
-        try? await items?.move(itemID: itemID, toVault: vaultID)
-        await refresh()
-    }
-
-    // MARK: Vaults
-
-    func createVault(name: String, symbolName: String, colorToken: String) async {
-        _ = try? await vaultRepo?.createVault(attributes: VaultAttributes(name: name, symbolName: symbolName, colorToken: colorToken))
-        await refresh()
-    }
-
-    func updateVault(vaultID: String, name: String, symbolName: String, colorToken: String) async {
-        try? await vaultRepo?.updateVaultAttributes(
-            VaultAttributes(name: name, symbolName: symbolName, colorToken: colorToken),
-            vaultID: vaultID
-        )
-        await refresh()
-    }
-
-    // MARK: History
-
-    func versions(itemID: String) async -> [ItemRepository.DecryptedVersion] {
-        (try? await items?.versions(itemID: itemID)) ?? []
-    }
-
-    func restoreVersion(_ version: ItemRepository.DecryptedVersion, itemID: String) async {
-        try? await items?.restoreVersion(version, itemID: itemID)
-        await refresh()
-    }
+extension ItemSummary {
+    /// Neither archived nor deleted.
+    var isActive: Bool { trashedAt == nil && !overview.isArchived }
 }

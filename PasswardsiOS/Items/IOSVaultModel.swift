@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import os
 import PasswardsCore
 import PasswardsOrchestration
@@ -14,6 +15,18 @@ final class IOSVaultModel {
 
     private(set) var vaults: [Vault] = []
     private(set) var summaries: [ItemSummary] = []
+    /// Items left out of `summaries` because their stored data is damaged.
+    private(set) var unreadableCount = 0
+
+    /// Resolved website icons, keyed by host. A tracked `@Observable` property on the
+    /// same object the tabs already observe — mutating it invalidates exactly the rows
+    /// that read `favicon(for:)`, via the proven `summaries` refresh path.
+    private(set) var favicons: [String: UIImage] = [:]
+    @ObservationIgnored private var faviconTasks: Set<String> = []      // in-flight hosts
+    @ObservationIgnored private var faviconAttempted: Set<String> = []  // finished (incl. misses)
+
+    /// A failed write, shown as an alert by the screen that triggered it.
+    var errorMessage: String?
 
     var searchText = ""
     var sortKey: VaultSortKey = .dateEdited
@@ -26,19 +39,24 @@ final class IOSVaultModel {
 
     /// Populates the model with sample data for `-uiPreview` screenshots.
     func seedPreview() {
-        let samples: [(id: String, title: String, sub: String, cat: PasswardsCore.Category, fav: Bool, day: Double, tags: [String], archived: Bool, trashed: Bool)] = [
-            ("1", "GitHub", "octocat", .login, true, 0, ["work", "dev"], false, false),
-            ("2", "Personal Email", "me@example.com", .emailAccount, false, 1, ["personal"], false, false),
-            ("3", "Visa", "•••• 4242", .creditCard, false, 2, ["finance"], false, false),
-            ("4", "AWS Production", "AKIA…", .apiCredential, false, 9, ["work"], false, false),
-            ("5", "Home Wi-Fi", "Living room", .wirelessRouter, false, 12, [], false, false),
-            ("6", "Old Dropbox", "user@old.com", .login, false, 40, [], true, false),     // archived
-            ("7", "Deleted Note", "scratch pad", .secureNote, false, 30, [], false, true), // trashed
+        let samples: [(id: String, title: String, sub: String, cat: PasswardsCore.Category, fav: Bool, day: Double, tags: [String], archived: Bool, trashed: Bool, url: String)] = [
+            ("1", "GitHub", "octocat", .login, true, 0, ["work", "dev"], false, false, "https://github.com"),
+            ("2", "Personal Email", "me@example.com", .emailAccount, true, 1, ["personal"], false, false, "https://gmail.com"),
+            ("3", "Visa", "•••• 4242", .creditCard, false, 2, ["finance"], false, false, ""),
+            ("4", "AWS Production", "AKIA…", .apiCredential, true, 9, ["work"], false, false, "https://aws.amazon.com"),
+            ("5", "Home Wi-Fi", "Living room", .wirelessRouter, false, 12, [], false, false, ""),
+            ("6", "Old Dropbox", "user@old.com", .login, false, 40, [], true, false, "https://dropbox.com"),   // archived
+            ("7", "Deleted Note", "scratch pad", .secureNote, false, 30, [], false, true, ""),                 // trashed
+            ("8", "Cloudflare", "admin", .login, true, 3, ["work"], false, false, "https://cloudflare.com"),
+            ("9", "Stripe", "acct", .login, true, 4, ["finance"], false, false, "https://stripe.com"),
+            ("10", "Reddit", "u/me", .login, false, 5, [], false, false, "https://reddit.com"),
+            ("11", "Netflix", "me@home", .login, false, 6, [], false, false, "https://netflix.com"),
+            ("12", "Amazon", "me@home", .login, true, 7, [], false, false, "https://amazon.com"),
         ]
         let base = Date(timeIntervalSince1970: 1_717_200_000) // 2024-06
         summaries = samples.map { s in
             var ov = ItemOverview(title: s.title, subtitle: s.sub,
-                                  urls: s.id == "1" ? ["https://github.com"] : [],
+                                  urls: s.url.isEmpty ? [] : [s.url],
                                   isFavorite: s.fav, category: s.cat)
             ov.tags = s.tags
             ov.isArchived = s.archived
@@ -59,6 +77,7 @@ final class IOSVaultModel {
             ])
         ], notes: "Personal account.")
         seededItems["1"] = gh
+        Task { resolveFavicons() }   // preview: defer past construction (real app kicks from load()/.task)
     }
 
     /// The seeded detail item (call `seedPreview()` first). For editor previews.
@@ -74,14 +93,18 @@ final class IOSVaultModel {
     func load() async {
         guard core.phase == .unlocked else { return }
         do {
-            vaults = try await vaultRepo?.allVaults() ?? []
-            summaries = try await items?.allSummaries() ?? []
+            let loadedVaults = try await vaultRepo?.allVaults() ?? []
+            let loaded = try await items?.readSummaries()
+            guard core.phase == .unlocked else { return } // locked meanwhile
+            vaults = loadedVaults
+            summaries = loaded?.values ?? []
+            unreadableCount = loaded?.unreadable.count ?? 0
         } catch {
-            // A lock/unlock race or a single undecryptable record must never crash
-            // a password manager — keep prior state.
+            // A lock/unlock race: keep prior state.
             Logger(subsystem: "com.michael.passwards", category: "ios-vault")
-                .error("load failed: \(String(describing: error), privacy: .public)")
+                .error("load failed: \(error.kindForLog, privacy: .public) \(String(describing: error), privacy: .private)")
         }
+        resolveFavicons()
     }
 
     func refresh() async {
@@ -92,8 +115,53 @@ final class IOSVaultModel {
     func clearSecrets() {
         vaults = []
         summaries = []
+        unreadableCount = 0
+        favicons = [:]
+        faviconTasks = []
+        faviconAttempted = []
         searchText = ""
         filter = .allItems
+        errorMessage = nil
+    }
+
+    // MARK: Favicons
+
+    /// The resolved icon for an overview, or nil (custom-symbol / no-URL / not-yet-
+    /// loaded). Reading `favicons` here registers the Observation dependency for the
+    /// calling view's body — the same mechanism `visibleSummaries` uses for `summaries`.
+    func favicon(for overview: ItemOverview) -> UIImage? {
+        guard overview.iconSymbol?.isEmpty ?? true,
+              let url = overview.allWebsites.first, !url.isEmpty,
+              let host = IOSFaviconLoader.host(from: url) else { return nil }
+        return favicons[host]
+    }
+
+    /// Kick off resolution for every summary that would use a favicon. Cheap to call
+    /// repeatedly — deduped per host; the loader adds memory/disk caching.
+    func resolveFavicons() {
+        guard IOSFaviconLoader.enabled else { return }
+        for s in summaries { kickFavicon(for: s.overview) }
+    }
+
+    /// Resolve one overview's icon on demand (e.g. a just-created item not yet batched).
+    func ensureFavicon(for overview: ItemOverview) { kickFavicon(for: overview) }
+
+    private func kickFavicon(for overview: ItemOverview) {
+        guard IOSFaviconLoader.enabled,
+              overview.iconSymbol?.isEmpty ?? true,
+              let url = overview.allWebsites.first, !url.isEmpty,
+              let host = IOSFaviconLoader.host(from: url),
+              favicons[host] == nil,
+              !faviconTasks.contains(host),
+              !faviconAttempted.contains(host) else { return }
+        faviconTasks.insert(host)
+        Task { [weak self] in                     // inherits @MainActor; resumes on main after the actor hop
+            let img = await IOSFaviconLoader.shared.icon(forURLString: url)
+            guard let self else { return }
+            guard self.faviconTasks.remove(host) != nil else { return } // locked meanwhile
+            self.faviconAttempted.insert(host)
+            if let img { self.favicons[host] = img }
+        }
     }
 
     // MARK: Derived
@@ -117,7 +185,8 @@ final class IOSVaultModel {
         #if DEBUG
         if let seeded = seededItems[id] { return seeded }
         #endif
-        return try? await items?.item(id: id)
+        let item = try? await items?.item(id: id)
+        return core.phase == .unlocked ? item : nil // may have locked meanwhile
     }
 
     func newItem(category: PasswardsCore.Category) -> VaultItem {
@@ -127,63 +196,52 @@ final class IOSVaultModel {
         return item
     }
 
-    func create(_ item: VaultItem) async {
-        var item = item
-        VaultQuery.reconcileOverview(&item)
-        do {
-            _ = try await items?.create(item)
-            await refresh()
-        } catch {
-            assertionFailure("create failed: \(error)")
+    /// Creates or saves an edited item. Throws, so the editor stays open on failure.
+    /// `base` is what the edit started from (nil = new item).
+    func save(_ item: VaultItem, base: VaultItem?) async throws {
+        guard let saver = core.itemSaver else { throw ItemSaveError.locked }
+        if let base {
+            try await saver.save(item, base: base)
+        } else {
+            try await saver.create(item)
         }
+        await refresh()
     }
 
-    func save(_ item: VaultItem, previous: VaultItem?) async {
-        var item = item
-        if let oldPassword = previous?.details.firstField(withPurpose: .password)?.value,
-           let newPassword = item.details.firstField(withPurpose: .password)?.value,
-           !oldPassword.isEmpty, oldPassword != newPassword {
-            item.details.passwordHistory.append(PasswordHistoryEntry(value: oldPassword, replacedAt: Date()))
-            if item.details.passwordHistory.count > 50 {
-                item.details.passwordHistory.removeFirst(item.details.passwordHistory.count - 50)
-            }
-        }
-        VaultQuery.reconcileOverview(&item)
+    /// Runs a write and reports a failure instead of swallowing it.
+    @discardableResult
+    private func perform(_ action: String, _ write: (ItemRepository) async throws -> Void) async -> Bool {
         do {
-            try await items?.update(item)
+            guard let items else { throw ItemSaveError.locked }
+            try await write(items)
             await refresh()
+            return true
         } catch {
-            assertionFailure("save failed: \(error)")
+            Logger(subsystem: "com.michael.passwards", category: "ios-vault")
+                .error("write failed: \(error.kindForLog, privacy: .public) \(String(describing: error), privacy: .private)")
+            if core.phase == .unlocked { errorMessage = "Couldn’t \(action). Try again." }
+            return false
         }
     }
 
     func toggleFavorite(_ summary: ItemSummary) async {
-        var overview = summary.overview
-        overview.isFavorite.toggle()
-        try? await items?.updateOverview(overview, itemID: summary.id)
-        await refresh()
+        await perform("update favorites") { try await $0.setFavorite(!summary.overview.isFavorite, itemIDs: [summary.id]) }
     }
 
-    func moveToTrash(_ summary: ItemSummary) async {
-        try? await items?.moveToTrash(itemID: summary.id)
-        await refresh()
+    func moveToTrash(_ summary: ItemSummary) async -> Bool {
+        await perform("delete the item") { try await $0.moveToTrash(itemID: summary.id) }
     }
 
-    func restoreFromTrash(_ summary: ItemSummary) async {
-        try? await items?.restoreFromTrash(itemID: summary.id)
-        await refresh()
+    func restoreFromTrash(_ summary: ItemSummary) async -> Bool {
+        await perform("restore the item") { try await $0.restoreFromTrash(itemID: summary.id) }
     }
 
-    func deletePermanently(_ summary: ItemSummary) async {
-        try? await items?.deletePermanently(itemID: summary.id)
-        await refresh()
+    func deletePermanently(_ summary: ItemSummary) async -> Bool {
+        await perform("delete the item") { try await $0.deletePermanently(itemID: summary.id) }
     }
 
-    func setArchived(_ summary: ItemSummary, _ archived: Bool) async {
-        var overview = summary.overview
-        overview.isArchived = archived
-        try? await items?.updateOverview(overview, itemID: summary.id)
-        await refresh()
+    func setArchived(_ summary: ItemSummary, _ archived: Bool) async -> Bool {
+        await perform(archived ? "archive the item" : "unarchive the item") { try await $0.setArchived(archived, itemIDs: [summary.id]) }
     }
 
     // MARK: Browse (favorites / categories / tags / archive / trash)

@@ -16,16 +16,20 @@ public struct BackupContents: Codable, Sendable {
     public var attachments: [AttachmentRecord]
     /// Attachment ciphertext bytes keyed by attachment ID (already encrypted on disk).
     public var attachmentFiles: [String: Data]
+    /// The sealed collections (`CollectionStore`), which don't sync. nil in backups
+    /// made before they existed.
+    public var collections: Data?
 
     public init(
         vaults: [VaultRecord], items: [ItemRecord], itemVersions: [ItemVersionRecord],
-        attachments: [AttachmentRecord], attachmentFiles: [String: Data]
+        attachments: [AttachmentRecord], attachmentFiles: [String: Data], collections: Data? = nil
     ) {
         self.vaults = vaults
         self.items = items
         self.itemVersions = itemVersions
         self.attachments = attachments
         self.attachmentFiles = attachmentFiles
+        self.collections = collections
     }
 }
 
@@ -98,6 +102,7 @@ public enum BackupArchive {
             throw BackupError.unreadable
         }
         guard file.version <= formatVersion else { throw BackupError.unsupportedVersion(file.version) }
+        guard KeyDerivation.allowedIterations.contains(file.account.kdfIterations) else { throw BackupError.unreadable }
         return file
     }
 
