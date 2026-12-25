@@ -349,3 +349,48 @@ test("a refused request is repeated, one that may have been carried out is not",
   assert.equal(drops, 1); // Touch ID must not be asked a second time
   assert.equal((await bg.popup("state")).paired, true); // and the next request works
 });
+
+// A paired extension whose app isn't running.
+async function closedApp() {
+  const passwards = fakeApp(app());
+  const bg = background({ app: passwards, paired: false });
+  assert.deepEqual(await bg.popup("pair"), { ok: true });
+  passwards.running = false;
+  return { passwards, bg };
+}
+
+test("a page never opens the app by itself, only a click does", async () => {
+  const clicked = ["fill-item", "fill-item-code", "save-login", "unlock"];
+  const { bg: any } = await closedApp();
+  for (const cmd of any.run("Object.keys(PAGE_COMMANDS)").filter((cmd) => !clicked.includes(cmd))) {
+    const { passwards, bg } = await closedApp();
+    bg.run("appVersion = 3");
+    if (cmd === "save-offer") await bg.page("https://a.com/", "capture", { captured });
+    await bg.page("https://a.com/", cmd, { itemID: "i", password: "x", captured });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(passwards.launches, 0, cmd);
+  }
+  for (const cmd of ["fill-item", "unlock"]) {
+    const { passwards, bg } = await closedApp();
+    await bg.page("https://a.com/", cmd, { itemID: "i" });
+    assert.equal(passwards.launches, 1, cmd);
+  }
+});
+
+test("the popup opens the app, but locking it doesn't", async () => {
+  const { passwards, bg } = await closedApp();
+  await bg.popup("lock-app");
+  assert.equal(passwards.launches, 0);
+  assert.equal((await bg.popup("state")).paired, true);
+  assert.equal(passwards.launches, 1);
+});
+
+test("a click opens the app even while a page is asking in vain", async () => {
+  const { passwards, bg } = await closedApp();
+  const page = bg.run('rpc("status", {}, PASSIVE).then(() => "", (error) => error.message)');
+  assert(bg.run("starting && !starting.launch")); // the page's is under way
+  const popup = await bg.popup("state");
+  assert.match(await page, /running/);
+  assert.equal(popup.paired, true);
+  assert.equal(passwards.launches, 1);
+});

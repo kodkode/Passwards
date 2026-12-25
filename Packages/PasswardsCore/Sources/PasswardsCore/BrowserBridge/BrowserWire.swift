@@ -51,6 +51,9 @@ public struct BrowserWireMessage: Codable, Sendable, Equatable {
     /// Connection id minted per extension port; routes every message to its
     /// session/pairing state in the app, independent of socket identity.
     public var cid: String?
+    /// With the first message on a port, for the native host: whether it may open the app.
+    /// Only for something the user clicked; missing counts as no.
+    public var allowLaunch: Bool?
     /// Base64 X25519 static public key (pairing identity).
     public var publicKey: String?
     /// Base64 `BrowserChannelCrypto.commitment` to the app's pairing key.
@@ -67,11 +70,12 @@ public struct BrowserWireMessage: Codable, Sendable, Equatable {
     /// "Google Chrome". Anyone can claim any name, so it is only ever a label.
     public var client: String?
 
-    public init(type: Kind, cid: String? = nil, publicKey: String? = nil, commitment: String? = nil,
+    public init(type: Kind, cid: String? = nil, allowLaunch: Bool? = nil, publicKey: String? = nil, commitment: String? = nil,
                 ephemeralKey: String? = nil, seq: UInt64? = nil, payload: String? = nil, message: String? = nil,
                 client: String? = nil) {
         self.type = type
         self.cid = cid
+        self.allowLaunch = allowLaunch
         self.publicKey = publicKey
         self.commitment = commitment
         self.ephemeralKey = ephemeralKey

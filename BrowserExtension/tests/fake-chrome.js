@@ -45,10 +45,15 @@ async function sealReply(session, reply) {
 // The Passwards side of the connection, with the app's real cryptography.
 // `answer(method, request)` is what the app replies, or "drop" to break the connection.
 function fakeApp(answer) {
-  const app = { requests: [], hellos: [], pairings: new Map(), answer, swapKey: null, approves: true };
+  const app = { running: true, launches: 0, requests: [], hellos: [], pairings: new Map(), answer, swapKey: null, approves: true };
   app.connect = () => {
     let session, key, pending;
     return async (message) => {
+      if (!app.running) { // what the native host does
+        if (message.allowLaunch !== true) return { type: "error", message: "Passwards isn’t running." };
+        app.running = true;
+        app.launches += 1;
+      }
       switch (message.type) {
         case "pair-request":
           key = await newKey();

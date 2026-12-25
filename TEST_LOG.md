@@ -178,6 +178,7 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-25 | 16:22 IST | iOS simulator with a made-up account, then installed on the owner’s iPhone | ✅ | Card shown when off, gone when on, also after a restart. A failed switch-on now keeps its message. Apple’s simulator can’t make the real Face ID key, so the “on” part ran in a throwaway build without that restriction. |
 | 2026-12-25 | 16:26 IST | `swift test`, Mac and iOS builds, installed on the owner’s iPhone | ✅ 412 + 139 | A new login took minutes to reach the iPhone: its push entitlement had the Mac’s name, so Xcode left it out. Fixed, and the signed app has it now. The time between the devices still has to be measured. |
 | 2026-12-25 | after 16:26 IST | sync between Mac and iPhone, timed by the owner | ✅ about 2 seconds | With the push entitlement fixed. |
+| 2026-12-25 | 16:34 IST | `swift test`, 49 extension tests, Mac and iOS builds, native host with the app closed, real browser test | ✅ 413 + 139, all others passed | Merge of `main`: its July fix (a page never opens the app by itself) carried into the new extension code. |
 
 <!--
 To add a row, copy the line below and fill it in:

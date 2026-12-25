@@ -115,7 +115,10 @@ async function sessionKeysFromShared(sharedSecret, pairingSecret, extEphPub, app
 // ---------------------------------------------------------------- transport
 
 let session = null; // {port, cid, send, receive, sendSeq, recvSeq, rpcID, busy}
-let starting = null; // the handshake in progress, so two requests share one
+let starting = null; // {launch, done}: the handshake in progress, so two requests share one
+
+// For requests nobody clicked for: they reach the app if it runs, but never open it.
+const PASSIVE = { launch: false };
 
 // The name shown for this browser in the app. Only a label.
 function browserName({ brands = [], userAgent = "" } = {}) {
@@ -167,7 +170,7 @@ async function pair(onCode) {
 
   const port = connectPort();
   try {
-    postRaw(port, { type: "pair-request", cid });
+    postRaw(port, { type: "pair-request", cid, allowLaunch: true });
     const commit = await nextFromPort(port);
     if (commit.type === "error") throw new Error(commit.message);
     if (commit.type !== "pair-commit" || !commit.commitment) throw new Error("unexpected " + commit.type);
@@ -208,7 +211,7 @@ async function pair(onCode) {
   }
 }
 
-async function startSession() {
+async function startSession(launch) {
   const stored = await getStoredPairing();
   if (!stored) throw new Error("not-paired");
 
@@ -219,6 +222,7 @@ async function startSession() {
   postRaw(port, {
     type: "session-start",
     cid,
+    allowLaunch: launch,
     publicKey: stored.staticKeyPair.publicRaw,
     ephemeralKey: b64.encode(ephPub),
     client: client(),
@@ -248,11 +252,16 @@ async function startSession() {
 // question on screen, so they are only repeated when the app refused them unseen.
 const REPEATABLE = new Set(["status", "credentials.query", "item.icons", "login.check", "password.generate"]);
 
-async function rpc(method, params = {}, retried = false) {
-  if (!session) {
-    starting ??= startSession().finally(() => { starting = null; });
-    await starting;
-  }
+async function connect(launch) {
+  // A click doesn't share the fate of a passive request that may not open the app.
+  if (starting && launch && !starting.launch) await starting.done.catch(() => {});
+  if (session) return;
+  starting ??= { launch, done: startSession(launch).finally(() => { starting = null; }) };
+  await starting.done;
+}
+
+async function rpc(method, params = {}, { launch = true } = {}, retried = false) {
+  if (!session) await connect(launch);
   const s = session;
   if (!s) throw new Error("disconnected");
   // Serialize exchanges so seq counters match the app's expectations.
@@ -274,7 +283,7 @@ async function rpc(method, params = {}, retried = false) {
     // The app may have expired or lost this cid's session (Safari relay
     // reconnects, idle TTL, or service-worker suspension). Re-handshake once
     // and retry transparently before surfacing the failure.
-    if (!retried && (error.refused || REPEATABLE.has(method))) return rpc(method, params, true);
+    if (!retried && (error.refused || REPEATABLE.has(method))) return rpc(method, params, { launch }, true);
     throw error;
   }
 }
@@ -380,11 +389,11 @@ async function savedRecipe() {
 
 let appVersion = 1;
 
-async function appState() {
+async function appState(options) {
   if (!(await getStoredPairing())) return { paired: false };
   let status;
   try {
-    status = await rpc("status");
+    status = await rpc("status", {}, options);
   } catch (error) {
     // Disconnected from the app's side: the pairing is gone by now.
     if (!(await getStoredPairing())) return { paired: false };
@@ -436,7 +445,7 @@ async function openAndFill({ itemID, url }) {
 // Keeps a generated password the page took in the app's history of them. Filling
 // it worked either way, so a failure here is no news for the user.
 function noteUsed(password) {
-  if (appVersion >= 3) rpc("password.used", { password }).catch(() => {});
+  if (appVersion >= 3) rpc("password.used", { password }, PASSIVE).catch(() => {});
 }
 
 async function fillCodeInTab({ tabId, url, itemID }) {
@@ -464,20 +473,20 @@ async function allItems() {
 const PAGE_COMMANDS = {
   async "page-logins"(message, { url, sender }) {
     if (await isHidden(url)) return { hidden: true };
-    const state = await appState();
+    const state = await appState(PASSIVE);
     if (!state.paired || state.locked) return state;
-    const result = await rpc("credentials.query", { url });
+    const result = await rpc("credentials.query", { url }, PASSIVE);
     const matches = result.matches ?? [];
     const last = lastFilledIn(sender);
     matches.sort((a, b) => (b.itemID === last) - (a.itemID === last));
     const icons = state.version >= 2 && matches.length
-      ? (await rpc("item.icons", { itemIDs: matches.slice(0, 30).map((m) => m.itemID) })).icons : {};
+      ? (await rpc("item.icons", { itemIDs: matches.slice(0, 30).map((m) => m.itemID) }, PASSIVE)).icons : {};
     return { ...state, matches, icons };
   },
 
   // Its name was filled in step one of a sign-in: step two lists it first.
   async "picked-login"({ itemID }, { url, sender }) {
-    const { matches = [] } = await rpc("credentials.query", { url });
+    const { matches = [] } = await rpc("credentials.query", { url }, PASSIVE);
     if (matches.some((match) => match.itemID === itemID)) lastFilled.set(sender.tab.id, { itemID, origin: url });
     return {};
   },
@@ -499,7 +508,7 @@ const PAGE_COMMANDS = {
   async "suggest-password"(message) {
     let recipe = await savedRecipe();
     if (recipe.kind === "pin") recipe = { kind: "smart" }; // too weak for a website
-    const result = await rpc("password.generate", { recipe: { ...recipe, maxLength: message.maxLength } });
+    const result = await rpc("password.generate", { recipe: { ...recipe, maxLength: message.maxLength } }, PASSIVE);
     return { password: result.generated, error: result.error };
   },
   // The app takes only a password it generated itself.
@@ -510,7 +519,7 @@ const PAGE_COMMANDS = {
     if (!sender.tab.active) return {};
     // Don't trigger pairing UI from a page load; only ask when paired.
     if (!(await getStoredPairing())) return {};
-    return rpc("fill.pending", { url });
+    return rpc("fill.pending", { url }, PASSIVE);
   },
 
   async "remember-username"(message, { url, sender }) {
@@ -533,10 +542,10 @@ const PAGE_COMMANDS = {
   async "save-offer"(message, { url, sender }) {
     const entry = captures.forPage(sender.tab.id, url, message.showsLoginForm);
     if (!entry) return {};
-    const state = await appState();
+    const state = await appState(PASSIVE);
     if (!state.paired || state.locked) { captures.drop(sender.tab.id); return {}; }
     // Redirects ask again; the app limits how often it compares passwords.
-    entry.check ??= await rpc("login.check", { url: entry.url, username: entry.username, password: entry.password });
+    entry.check ??= await rpc("login.check", { url: entry.url, username: entry.username, password: entry.password }, PASSIVE);
     const last = lastFilled.get(sender.tab.id);
     const offer = saveOffer(entry, entry.check, last && sameOrigin(last.origin, entry.url) ? last.itemID : undefined);
     if (!offer) { captures.drop(sender.tab.id); return {}; }
@@ -596,7 +605,7 @@ const EXTENSION_COMMANDS = {
     return result;
   },
   "open-app": ({ itemID, action }) => rpc("app.open", { itemID, action }),
-  "lock-app"() { captures.clear(); return rpc("app.lock"); },
+  "lock-app"() { captures.clear(); return rpc("app.lock", {}, PASSIVE); },
   "set-favorite": ({ itemID, on }) => rpc("app.open", { itemID, action: on ? "favorite" : "unfavorite" }),
   async "hidden-sites"() { return { sites: await hiddenSites() }; },
   async "show-all-sites"() { await chrome.storage.local.remove(["hiddenSites"]); return {}; },
