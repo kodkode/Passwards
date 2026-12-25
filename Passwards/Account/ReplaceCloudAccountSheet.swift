@@ -105,7 +105,7 @@ struct ReplaceCloudAccountPage: View {
             VStack(alignment: .leading, spacing: 14) {
                 if isDone {
                     text("The other account is gone from iCloud. The vault on this Mac is now being uploaded; Settings > Account shows when it’s up to date.")
-                    text("On devices that still use the old account, sign out and then sign in with \(newEmail).")
+                    text("If another Mac still uses the old account, sign out there. On an iPhone, delete the app and install it again. Then sign in with \(newEmail).")
                 } else {
                     if let old {
                         TransferNote(kind: .error, text: "This deletes the other account and all its items from iCloud. It can’t be undone.")

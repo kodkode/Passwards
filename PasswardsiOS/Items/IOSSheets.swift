@@ -348,6 +348,8 @@ struct IOSSettingsSheet: View {
     }
 
     private func setFaceID(_ on: Bool) {
+        // The switch going back after a failure ends up here too; the message has to stay.
+        guard on || BiometricUnlock.isOn else { return }
         faceIDError = nil
         Task {
             if on {

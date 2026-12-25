@@ -87,6 +87,8 @@ final class IOSAppModel {
     }
 
     func boot() async {
+        // CKSyncEngine hears of changes on other devices only once the app is registered.
+        if SyncController.hasCloudKitEntitlement { UIApplication.shared.registerForRemoteNotifications() }
         await core.boot()
     }
 
@@ -95,6 +97,7 @@ final class IOSAppModel {
         case .active:
             lockIfDue()
             core.promptBiometricIfAppropriate()
+            core.sync.kick() // a push can get lost while the app is away
         default:
             break
         }

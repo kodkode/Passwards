@@ -24,6 +24,7 @@ func accountGreeting(_ core: AccountController) -> String {
 struct IOSHomeTab: View {
     @Bindable var vault: IOSVaultModel
     let watchtower: IOSWatchtowerModel
+    let offersFaceID: Bool
     var present: (SheetRoute) -> Void
     var selectTab: (IOSTab) -> Void
 
@@ -40,7 +41,7 @@ struct IOSHomeTab: View {
         TabScaffold(title: accountGreeting(vault.core), subtitle: "Let's keep things secure",
                     onSettings: { present(.settings) }, onAdd: { present(.add) }) {
             if vault.unreadableCount > 0 { unreadableCard }
-            nudgeCard
+            if offersFaceID { nudgeCard }
             promoCard
             favoritesSection
             recentSection

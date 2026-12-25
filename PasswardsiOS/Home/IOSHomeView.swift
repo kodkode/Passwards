@@ -54,6 +54,8 @@ struct IOSHomeView: View {
 
     @State private var tab: IOSTab = .home
     @State private var sheet: SheetRoute?
+    @State private var offersFaceID = false
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(IOSAppearance.storageKey) private var appearanceRaw = IOSAppearance.system.rawValue
     private var appearance: IOSAppearance { IOSAppearance(rawValue: appearanceRaw) ?? .system }
 
@@ -63,7 +65,7 @@ struct IOSHomeView: View {
 
             Group {
                 switch tab {
-                case .home: IOSHomeTab(vault: vault, watchtower: watchtower, present: present, selectTab: { tab = $0 })
+                case .home: IOSHomeTab(vault: vault, watchtower: watchtower, offersFaceID: offersFaceID, present: present, selectTab: { tab = $0 })
                 case .items: IOSItemsTab(vault: vault, present: present)
                 case .sentinel: IOSSentinelTab(vault: vault, watchtower: watchtower, present: present)
                 case .search: IOSSearchTab(vault: vault, present: present)
@@ -73,12 +75,14 @@ struct IOSHomeView: View {
 
             TabPill(tab: $tab)
         }
-        .sheet(item: $sheet) { route in
+        .sheet(item: $sheet, onDismiss: checkFaceID) { route in
             // Sheets are a separate presentation context, so the root's
             // preferredColorScheme doesn't reach an already-open sheet — apply it
             // here too so the Appearance toggle re-themes the open Settings sheet live.
             sheetContent(route).preferredColorScheme(appearance.colorScheme)
         }
+        .onAppear(perform: checkFaceID)
+        .onChange(of: scenePhase) { _, phase in if phase == .active { checkFaceID() } }
         .task {
             await vault.load()
             if sheet == nil, let draft = await core.editorDrafts.load() {
@@ -93,6 +97,9 @@ struct IOSHomeView: View {
     }
 
     private func present(_ route: SheetRoute) { sheet = route }
+
+    /// Asks the Keychain, so never while drawing. Face ID can change in Settings here and in iOS.
+    private func checkFaceID() { offersFaceID = BiometricUnlock.isAvailable && !BiometricUnlock.isOn }
 
     @ViewBuilder private func sheetContent(_ route: SheetRoute) -> some View {
         switch route {

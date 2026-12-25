@@ -627,7 +627,7 @@ Passwards deletes the other account and all its items from iCloud, and then uplo
 
 > This can't be undone. Items of the other account that are only in iCloud are lost.
 
-Other devices that still use the old account stop syncing. Sign out there, and then sign in with the account of this Mac.
+Other devices that still use the old account stop syncing. On a Mac, sign out there. On an iPhone, delete the app and install it again. Then sign in with the account of this Mac.
 
 ## Turn it off
 

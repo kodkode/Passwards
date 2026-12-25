@@ -173,6 +173,11 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-25 | 15:54 IST | installed Release build with “Replace…”, opened once | ✅ reaches the lock screen | Replacing has never run against the real iCloud yet. |
 | 2026-12-25 | 15:55 IST | “Replace…” against the real iCloud, pressed by the owner | ✅ | 10 old records removed, then everything here uploaded with 0 failures; nothing is waiting. A second device hasn’t been tried yet. |
 | 2026-12-25 | 16:01 IST | iOS Release build, installed on the owner’s iPhone | ✅ builds, signed, installed | Installed over the old version, not opened yet. Sign-in and two-device sync still to be checked. |
+| 2026-12-25 | 16:10 IST | Mac and iPhone, checked by the owner | ✅ | Signed in on the iPhone; a test item synced both ways. |
+| 2026-12-25 | 16:17 IST | `swift test`, Mac and iOS builds | ✅ 412 + 139 | iPhone Home tab: the Face ID card was always shown; now only while Face ID is off. |
+| 2026-12-25 | 16:22 IST | iOS simulator with a made-up account, then installed on the owner’s iPhone | ✅ | Card shown when off, gone when on, also after a restart. A failed switch-on now keeps its message. Apple’s simulator can’t make the real Face ID key, so the “on” part ran in a throwaway build without that restriction. |
+| 2026-12-25 | 16:26 IST | `swift test`, Mac and iOS builds, installed on the owner’s iPhone | ✅ 412 + 139 | A new login took minutes to reach the iPhone: its push entitlement had the Mac’s name, so Xcode left it out. Fixed, and the signed app has it now. The time between the devices still has to be measured. |
+| 2026-12-25 | after 16:26 IST | sync between Mac and iPhone, timed by the owner | ✅ about 2 seconds | With the push entitlement fixed. |
 
 <!--
 To add a row, copy the line below and fill it in:
