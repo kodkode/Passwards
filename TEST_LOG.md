@@ -172,6 +172,7 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-25 | 15:51 IST | click-through, then the new dialog again | ✅ 54 of 55, retest ✅ | The failed step looked for words past the 70 characters the driver prints (test fault, corrected). Pictures of the dialog checked in dark and light. |
 | 2026-12-25 | 15:54 IST | installed Release build with “Replace…”, opened once | ✅ reaches the lock screen | Replacing has never run against the real iCloud yet. |
 | 2026-12-25 | 15:55 IST | “Replace…” against the real iCloud, pressed by the owner | ✅ | 10 old records removed, then everything here uploaded with 0 failures; nothing is waiting. A second device hasn’t been tried yet. |
+| 2026-12-25 | 16:01 IST | iOS Release build, installed on the owner’s iPhone | ✅ builds, signed, installed | Installed over the old version, not opened yet. Sign-in and two-device sync still to be checked. |
 
 <!--
 To add a row, copy the line below and fill it in:
