@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Passwards: a password manager for your Mac and iPhone</title>
+<meta name="description" content="Passwards keeps your passwords, cards and notes on your Mac and iPhone. Everything is encrypted on your device with two keys and syncs through your own iCloud. There is no Passwards server.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#f5f4fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d0e1a" media="(prefers-color-scheme: dark)">
+<meta property="og:title" content="Passwards">
+<meta property="og:description" content="Remember one password. Passwards keeps the rest, encrypted on your Mac and iPhone.">
+<meta property="og:type" content="website">
+<link rel="icon" href="assets/img/icon-64.png" type="image/png">
+<link rel="apple-touch-icon" href="assets/img/icon-180.png">
+<link rel="preload" href="assets/fonts/Fredoka.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/DMSans.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="assets/css/base.css">
+<link rel="stylesheet" href="assets/css/home.css">
+<script src="assets/js/theme.js"></script>
+<script type="module" src="assets/js/home.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div class="progress" aria-hidden="true"></div>
+
+<nav class="nav" aria-label="Main">
+  <a class="nav-brand" href="#top"><img src="assets/img/icon-180.png" alt="" width="34" height="34">Passwards</a>
+  <ul class="nav-links" id="nav-links">
+    <li><a href="#keys">Security</a></li>
+    <li><a href="#everyday">Every day</a></li>
+    <li><a href="#watchtower">Watchtower</a></li>
+    <li><a href="#devices">iPhone</a></li>
+    <li><a href="#developers">Developers</a></li>
+    <li><a href="help/">Help</a></li>
+  </ul>
+  <button class="icon-btn theme-btn" type="button" aria-label="Switch between light and dark">
+    <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+    <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>
+  </button>
+  <a class="btn btn-primary btn-small" href="#get">Get Passwards</a>
+  <button class="icon-btn nav-menu-btn" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-links">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <h1 class="hero-title">Remember one password. <span>Passwards keeps the rest.</span></h1>
+    <div class="hero-row">
+      <p class="lede">A password manager for your Mac and iPhone. Everything is encrypted on your own device with two keys, and it syncs through your own iCloud. There is no Passwards server.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#keys">See how it's protected</a>
+        <a class="btn btn-quiet" href="#get">Get Passwards</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="stage" aria-hidden="false">
+    <div class="lock" aria-hidden="true">
+      <div class="shackle"></div>
+      <div class="disc"><div class="mesh"></div><div class="mesh mesh-lit"></div></div>
+    </div>
+    <div class="devices">
+      <figure class="mac">
+        <img src="assets/img/mac-item.webp" width="2000" height="1267" alt="Passwards on the Mac: a sidebar with vaults and tags, a list of logins, and the Harbor Bank login with its username, hidden password and one-time password." fetchpriority="high">
+      </figure>
+      <figure class="phone">
+        <img class="only-light" src="assets/img/ios-light-home.webp" width="780" height="1694" alt="Passwards on the iPhone: the Home tab with favorite logins.">
+        <img class="only-dark" src="assets/img/ios-dark-home.webp" width="780" height="1694" alt="Passwards on the iPhone in dark mode: the Home tab with favorite logins.">
+      </figure>
+    </div>
+  </div>
+  <p class="stage-note wrap">The real apps, with a made-up account.</p>
+</header>
+
+<main id="main">
+
+<!-- Two keys -->
+<section class="band vault-band" id="keys" aria-labelledby="keys-title">
+  <div class="mesh" aria-hidden="true"></div>
+  <div class="wrap forge-grid">
+    <div class="forge-copy">
+      <h2 id="keys-title">Two keys. You need both, and only you have them.</h2>
+      <p class="band-lede">Your vault is locked with a key made from two things. One is in your head. The other never leaves your devices.</p>
+      <ol class="steps">
+        <li><strong>Your account password</strong> is the one thing you remember. It is never saved anywhere.</li>
+        <li><strong>Your Secret Key</strong> is a long code that Passwards makes on your device and keeps in its Keychain. Someone who guesses your password still can't open your vault without it.</li>
+        <li><strong>Together</strong> they make the key that opens everything else. Each vault has its own key, and so does each item.</li>
+      </ol>
+      <p class="fine">The panel does this for real, in your browser, with the same building blocks as the apps: PBKDF2-SHA256 with 650,000 rounds, HKDF and AES-256-GCM. The password and Secret Key in it are made up on this page and go nowhere.</p>
+    </div>
+
+    <div class="forge" data-forge>
+      <div class="forge-row">
+        <div class="forge-label">Account password <small>never saved anywhere</small></div>
+        <div class="forge-value"><output data-forge-password class="secret"></output>
+          <button type="button" class="chip-btn" data-forge-reroll aria-label="Make up another password">Another</button></div>
+      </div>
+      <div class="forge-row">
+        <div class="forge-label">Secret Key <small>stays on your devices</small></div>
+        <div class="forge-value"><output data-forge-secret class="secret"></output></div>
+      </div>
+
+      <button type="button" class="btn forge-run" data-forge-run>Make the key</button>
+      <p class="forge-status" data-forge-status role="status">Nothing has been locked yet.</p>
+
+      <ol class="chain" aria-label="The keys, in order">
+        <li data-chain="0"><span>Account key</span><code></code></li>
+        <li data-chain="1"><span>Master key</span><code></code></li>
+        <li data-chain="2"><span>Vault key</span><code></code></li>
+        <li data-chain="3"><span>Item key</span><code></code></li>
+      </ol>
+
+      <div class="forge-io">
+        <div>
+          <div class="forge-label">What you see</div>
+          <pre class="plain" data-forge-plain></pre>
+        </div>
+        <div>
+          <div class="forge-label">What is saved, and what iCloud gets</div>
+          <pre class="sealed" data-forge-sealed>&nbsp;</pre>
+        </div>
+      </div>
+
+      <div class="forge-tests" data-forge-tests hidden>
+        <span class="forge-label">Now try to get in another way</span>
+        <div class="forge-buttons">
+          <button type="button" class="chip-btn" data-forge-test="flip">Change one character of the saved data</button>
+          <button type="button" class="chip-btn" data-forge-test="move">Copy it into another item</button>
+          <button type="button" class="chip-btn" data-forge-test="wrong">Use a wrong password</button>
+          <button type="button" class="chip-btn" data-forge-test="open">Open it properly</button>
+        </div>
+        <p class="verdict" data-forge-verdict role="status"></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Every day -->
+<section class="band" id="everyday" aria-labelledby="everyday-title">
+  <div class="wrap">
+    <div class="band-head">
+      <h2 id="everyday-title">Quicker than typing it yourself.</h2>
+      <p class="band-lede">Most days you never open the main window. You press a shortcut, or you click a field in your browser.</p>
+    </div>
+
+    <div class="duo">
+      <article class="demo">
+        <div class="qa" data-qa>
+          <label class="qa-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+            <span class="visually-hidden">Search the made-up logins</span>
+            <input type="text" data-qa-input placeholder="Search Passwards" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="qa-list" aria-autocomplete="list">
+          </label>
+          <ul class="qa-list" id="qa-list" role="listbox" aria-label="Logins" data-qa-list></ul>
+          <div class="qa-actions" data-qa-actions>
+            <button type="button" data-qa-act="open"><kbd>Return</kbd> Open and fill</button>
+            <button type="button" data-qa-act="user"><kbd>⌘C</kbd> Username</button>
+            <button type="button" data-qa-act="pass"><kbd>⇧⌘C</kbd> Password</button>
+            <button type="button" data-qa-act="otp"><kbd>⌥⌘C</kbd> One-time password</button>
+          </div>
+          <p class="qa-toast" data-qa-toast role="status"></p>
+        </div>
+        <h3>Quick Access, from any app</h3>
+        <p>Press <kbd>⌥</kbd><kbd>⌘</kbd><kbd>\</kbd> on macOS 27, or <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Space</kbd> on earlier versions, and a small search window opens over whatever you are doing. It starts with the logins that fit the app in front. Try it here: type, use the arrow keys, and press Return.</p>
+      </article>
+
+      <article class="demo">
+        <div class="browser" data-fill>
+          <div class="browser-bar">
+            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <div class="address"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 10V8a5 5 0 0 1 10 0v2h.5A1.5 1.5 0 0 1 19 11.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 18.5v-7A1.5 1.5 0 0 1 6.500 10H7Zm2 0h6V8a3 3 0 0 0-6 0v2Z"/></svg><span data-fill-address></span></div>
+          </div>
+          <div class="browser-page">
+            <div class="signin">
+              <strong class="signin-brand" data-fill-brand>Harbor Bank</strong>
+              <label>Username
+                <span class="field"><input type="text" data-fill-user readonly aria-describedby="fill-help">
+                  <button type="button" class="field-lock" data-fill-open aria-label="Show Passwards logins for this website" aria-haspopup="listbox">
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 10V8a5 5 0 0 1 10 0v2h.5A1.5 1.5 0 0 1 19 11.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 18.5v-7A1.5 1.5 0 0 1 6.500 10H7Zm2 0h6V8a3 3 0 0 0-6 0v2Z"/></svg>
+                  </button></span>
+              </label>
+              <label>Password
+                <span class="field"><input type="text" data-fill-pass readonly></span>
+              </label>
+              <div class="fill-menu" data-fill-menu hidden></div>
+            </div>
+            <div class="touch" data-fill-touch hidden>
+              <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M14 13a15 15 0 0 1 20 0M9 22a15 15 0 0 1 30 0c0 6-1 10-3 14M15 24a9 9 0 0 1 18 0c0 7-2 12-5 16M24 23v4c0 5-2 9-5 12M21 40c2-2 3-5 3-8M15 31c0 2-1 5-3 7"/></svg>
+              <p>Passwards wants to fill in your password for <strong>Harbor Bank</strong>.</p>
+              <div class="touch-buttons">
+                <button type="button" class="btn btn-primary btn-small" data-fill-approve>Approve with Touch ID</button>
+                <button type="button" class="btn btn-quiet btn-small" data-fill-cancel>Cancel</button>
+              </div>
+            </div>
+          </div>
+          <div class="browser-switch" role="group" aria-label="Which website to show">
+            <button type="button" data-fill-site="real" aria-pressed="true">The real website</button>
+            <button type="button" data-fill-site="fake" aria-pressed="false">A look-alike</button>
+          </div>
+        </div>
+        <h3>It fills in your logins, and asks first</h3>
+        <p id="fill-help">Click the lock in the field and choose your login. Passwards asks for Touch ID every time before a password leaves the app, so no other program can take one without you. Then switch to the look-alike: a login is only offered on the website it was saved for.</p>
+        <p class="fine">Works in Safari, Chrome, Brave, Edge, Arc, Vivaldi and Chromium.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- Generator -->
+<section class="band band-tint" id="generator" aria-labelledby="generator-title">
+  <div class="wrap">
+    <div class="band-head">
+      <h2 id="generator-title">Passwords nobody is going to guess.</h2>
+      <p class="band-lede">The generator makes a new one in a click. This one is real: it runs on this page, with your browser's own random numbers.</p>
+    </div>
+
+    <div class="gen" data-gen>
+      <div class="gen-out">
+        <div class="largetype" data-gen-out aria-live="polite" aria-label="The generated password"></div>
+        <div class="gen-meta">
+          <span class="strength" data-gen-strength></span>
+          <span class="bits" data-gen-bits></span>
+          <span class="gen-buttons">
+            <button type="button" class="btn btn-quiet btn-small" data-gen-new>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v4.5h-4.500"/></svg>New one</button>
+            <button type="button" class="btn btn-primary btn-small" data-gen-copy>Copy</button>
+          </span>
+        </div>
+      </div>
+
+      <div class="gen-controls">
+        <div class="tabs" role="tablist" aria-label="Type of password">
+          <button type="button" role="tab" aria-selected="true" data-gen-tab="random">Random</button>
+          <button type="button" role="tab" aria-selected="false" data-gen-tab="memorable">Memorable</button>
+          <button type="button" role="tab" aria-selected="false" data-gen-tab="pin">PIN</button>
+        </div>
+        <div class="gen-panel" data-gen-panel="random">
+          <label class="range">Characters <output data-gen-val="length">20</output>
+            <input type="range" min="8" max="100" value="20" data-gen-opt="length"></label>
+          <label class="switch"><input type="checkbox" checked data-gen-opt="digits"><span></span>Numbers</label>
+          <label class="switch"><input type="checkbox" checked data-gen-opt="symbols"><span></span>Symbols</label>
+        </div>
+        <div class="gen-panel" data-gen-panel="memorable" hidden>
+          <label class="range">Words <output data-gen-val="words">4</output>
+            <input type="range" min="3" max="15" value="4" data-gen-opt="words"></label>
+          <label class="select">Between the words
+            <select data-gen-opt="separator">
+              <option value="hyphens">Hyphens</option><option value="spaces">Spaces</option><option value="periods">Periods</option>
+              <option value="commas">Commas</option><option value="underscores">Underscores</option>
+              <option value="numbers">Numbers</option><option value="numbersAndSymbols">Numbers and Symbols</option>
+            </select></label>
+          <label class="switch"><input type="checkbox" data-gen-opt="capitalize"><span></span>Capitalize</label>
+        </div>
+        <div class="gen-panel" data-gen-panel="pin" hidden>
+          <label class="range">Digits <output data-gen-val="pin">6</output>
+            <input type="range" min="3" max="12" value="6" data-gen-opt="pin"></label>
+        </div>
+      </div>
+    </div>
+
+    <div class="gen-notes">
+      <article class="otp" data-otp>
+        <div class="otp-ring" aria-hidden="true"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18"/><circle cx="22" cy="22" r="18" data-otp-ring/></svg><span data-otp-left></span></div>
+        <div>
+          <div class="otp-code" data-otp-code aria-live="off">••• •••</div>
+          <h3>One-time passwords too</h3>
+          <p>Passwards makes the six-digit codes that websites ask for as a second step. This one is live, and it changes every 30 seconds.</p>
+        </div>
+      </article>
+      <article class="note">
+        <h3>Easy to read out loud</h3>
+        <p>Digits are blue and symbols are red, so a zero never looks like the letter O. Large Type in the apps shows a password like the one above, one character to a box.</p>
+      </article>
+      <article class="note">
+        <h3>Long beats clever</h3>
+        <p>Passwards rates a password as Terrible, Weak, Fair, Good or Fantastic. A long one is stronger than a short one with many symbols. Move the slider and watch.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- Watchtower -->
+<section class="band" id="watchtower" aria-labelledby="watchtower-title">
+  <div class="wrap">
+    <div class="band-head">
+      <h2 id="watchtower-title">Watchtower shows you what to fix first.</h2>
+      <p class="band-lede">It looks for weak passwords, passwords you use twice, and websites where data was stolen. Then it gives you one score, and a button for each problem.</p>
+    </div>
+
+    <div class="wt" data-wt>
+      <div class="wt-dial">
+        <svg viewBox="0 0 240 200" role="img" aria-labelledby="wt-dial-title">
+          <title id="wt-dial-title">The Watchtower score</title>
+          <defs>
+            <linearGradient id="wt-grad" x1="0" y1="1" x2="1" y2="0">
+              <stop offset="0" stop-color="#3b9eff"/><stop offset="0.5" stop-color="#28c0bc"/><stop offset="1" stop-color="#2fb84b"/>
+            </linearGradient>
+          </defs>
+          <path class="wt-track" d="M56.4 183.600A90 90 0 1 1 183.600 183.600" pathLength="1000"/>
+          <path class="wt-fill" d="M56.4 183.600A90 90 0 1 1 183.600 183.600" pathLength="1000" data-wt-arc/>
+        </svg>
+        <div class="wt-score"><strong data-wt-score>835</strong><span data-wt-rating>Good</span></div>
+      </div>
+
+      <div class="wt-side">
+        <div class="wt-strength">
+          <div class="wt-strength-head"><span>Overall password strength</span><span>12 passwords</span></div>
+          <div class="wt-bar" data-wt-bar aria-hidden="true"></div>
+          <div class="wt-legend" data-wt-legend></div>
+        </div>
+        <ul class="wt-items" data-wt-items></ul>
+        <p class="wt-clear" data-wt-clear hidden>Nothing left to fix. <button type="button" class="link-btn" data-wt-reset>Start again</button></p>
+      </div>
+    </div>
+    <p class="fine center">This demo uses the same sum as the app, on twelve made-up logins. The score goes from 0 to 1000 on the Mac. On the iPhone it is called Sentinel and goes from 0 to 100.</p>
+
+    <div class="wt-real">
+      <figure class="shot">
+        <img src="assets/img/mac-watchtower.webp" width="2000" height="1267" loading="lazy" alt="Watchtower on the Mac: a score of 835, a bar of password strength, and cards for vulnerable, reused and weak passwords and an unsecured website.">
+      </figure>
+      <figure class="phone phone-small">
+        <img class="only-light" src="assets/img/ios-light-sentinel.webp" width="780" height="1694" loading="lazy" alt="Sentinel on the iPhone: a round gauge with the score 58, and a list of what to fix.">
+        <img class="only-dark" src="assets/img/ios-dark-sentinel.webp" width="780" height="1694" loading="lazy" alt="Sentinel on the iPhone in dark mode: a round gauge with the score 58, and a list of what to fix.">
+      </figure>
+    </div>
+
+    <div class="facts">
+      <div>
+        <h3>Your passwords never leave your device</h3>
+        <p>To look for stolen passwords, Passwards sends only the first 5 characters of a scrambled form of each one, and compares the answer on your device.</p>
+      </div>
+      <div>
+        <h3>Nobody learns which websites you use</h3>
+        <p>The list of websites that lost data is downloaded whole and compared on your device. Both lists come from <a href="https://haveibeenpwned.com" rel="noopener">Have I Been Pwned</a>.</p>
+      </div>
+      <div>
+        <h3>Eight checks, each with a switch</h3>
+        <p>Compromised websites, vulnerable, reused and weak passwords, unsecured websites, missing two-factor authentication, expiring items and duplicates.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Mac and iPhone -->
+<section class="band band-tint" id="devices" aria-labelledby="devices-title">
+  <div class="wrap">
+    <div class="band-head">
+      <h2 id="devices-title">One vault, on your Mac and your iPhone.</h2>
+      <p class="band-lede">Your devices share one vault through your own iCloud. It is encrypted before it leaves, so Apple can't read it, and neither can we.</p>
+    </div>
+
+    <div class="sync" role="img" aria-label="Your Mac and your iPhone each send encrypted data to your own iCloud. There is no Passwards server in between.">
+      <div class="sync-node"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="5" y="8" width="38" height="25" rx="3.500"/><path d="M18 41h12M24 33v8"/></svg><span>Your Mac</span></div>
+      <div class="sync-wire" aria-hidden="true"><i>9f3a c21e</i><i>07bd 5e90</i><i>e4a1 3c7f</i></div>
+      <div class="sync-node sync-cloud"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M14 36a9 9 0 0 1-1.200-17.900A12 12 0 0 1 36 20.500 8 8 0 0 1 35 36Z"/></svg><span>Your iCloud</span></div>
+      <div class="sync-wire sync-wire-back" aria-hidden="true"><i>b82c 4410</i><i>6d0f a9e3</i><i>1c55 f2b8</i></div>
+      <div class="sync-node"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="14" y="4" width="20" height="40" rx="5"/><path d="M21 9h6"/></svg><span>Your iPhone</span></div>
+    </div>
+
+    <div class="facts facts-2">
+      <div>
+        <h3>What syncs</h3>
+        <p>Your vaults, items, attached files and account details. Passwards also syncs while it is locked, because all it moves is encrypted data.</p>
+      </div>
+      <div>
+        <h3>What stays on each device</h3>
+        <p>Your Secret Key, collections, item history and settings. Touch ID and Face ID unlock only the device they were turned on for.</p>
+      </div>
+    </div>
+
+    <div class="phones" data-phones tabindex="0" role="group" aria-label="Screens of the iPhone app">
+      <figure class="phone">
+        <img class="only-light" src="assets/img/ios-light-lock.webp" width="780" height="1694" loading="lazy" alt="The lock screen on the iPhone, asking for the account password.">
+        <img class="only-dark" src="assets/img/ios-dark-lock.webp" width="780" height="1694" loading="lazy" alt="The lock screen on the iPhone in dark mode.">
+        <figcaption>Unlock with your password, or with Face ID</figcaption>
+      </figure>
+      <figure class="phone">
+        <img class="only-light" src="assets/img/ios-light-items.webp" width="780" height="1694" loading="lazy" alt="The Items tab: all items, vaults and categories.">
+        <img class="only-dark" src="assets/img/ios-dark-items.webp" width="780" height="1694" loading="lazy" alt="The Items tab in dark mode.">
+        <figcaption>Vaults and categories</figcaption>
+      </figure>
+      <figure class="phone">
+        <img class="only-light" src="assets/img/ios-light-detail.webp" width="780" height="1694" loading="lazy" alt="A login on the iPhone with its username, hidden password, strength and one-time password.">
+        <img class="only-dark" src="assets/img/ios-dark-detail.webp" width="780" height="1694" loading="lazy" alt="A login on the iPhone in dark mode.">
+        <figcaption>A login, with its one-time password</figcaption>
+      </figure>
+      <figure class="phone">
+        <img class="only-light" src="assets/img/ios-light-sentinel.webp" width="780" height="1694" loading="lazy" alt="The Sentinel tab with the security score.">
+        <img class="only-dark" src="assets/img/ios-dark-sentinel.webp" width="780" height="1694" loading="lazy" alt="The Sentinel tab in dark mode.">
+        <figcaption>Sentinel, your security score</figcaption>
+      </figure>
+    </div>
+    <p class="fine center">The iPhone app also fills in your logins in other apps and in Safari through AutoFill. A new iPhone joins by scanning a code on your Mac.</p>
+  </div>
+</section>
+
+<!-- Types of items -->
+<section class="band" id="types" aria-labelledby="types-title">
+  <div class="wrap types-grid">
+    <div>
+      <h2 id="types-title">Not only passwords.</h2>
+      <p class="band-lede">There are 22 types of items. Each one starts with the fields it usually needs, and you can add your own fields, sections, tags and files.</p>
+      <p class="fine">Every change keeps the earlier version, so you can go back. Deleted items wait 30 days in Recently Deleted.</p>
+    </div>
+    <ul class="types" data-types aria-label="The 22 types of items"></ul>
+  </div>
+</section>
+
+<!-- Developers -->
+<section class="band vault-band" id="developers" aria-labelledby="developers-title">
+  <div class="mesh" aria-hidden="true"></div>
+  <div class="wrap dev-grid">
+    <div class="dev-copy">
+      <h2 id="developers-title">Keys and secrets for Terminal, without files on your disk.</h2>
+      <p class="band-lede">Keep your SSH keys in your vault. The <code>ssh</code> and <code>git</code> commands use them through Passwards, and a private key never leaves it. The <code>passwards</code> command reads items for your scripts.</p>
+      <p class="fine">Each use is approved with Touch ID. You choose how long an approval for an SSH key counts: just this once, in this terminal window, from the app that asked, or from any app. Locking Passwards ends every approval.</p>
+      <div class="dev-run" role="group" aria-label="Commands to try">
+        <button type="button" class="chip-btn" data-term-run="list">passwards vault list</button>
+        <button type="button" class="chip-btn" data-term-run="get">passwards item get</button>
+        <button type="button" class="chip-btn" data-term-run="read">passwards read</button>
+        <button type="button" class="chip-btn" data-term-run="generate">passwards generate</button>
+        <button type="button" class="chip-btn" data-term-run="push">git push</button>
+      </div>
+    </div>
+    <div class="term" data-term>
+      <div class="term-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span>Terminal</span></div>
+      <div class="term-body" data-term-body role="log" aria-live="polite" aria-label="A pretend terminal"></div>
+      <div class="term-ask" data-term-ask hidden>
+        <p data-term-ask-text></p>
+        <div class="touch-buttons">
+          <button type="button" class="btn btn-primary btn-small" data-term-approve>Approve with Touch ID</button>
+          <button type="button" class="btn btn-quiet btn-small" data-term-deny>Deny</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Moving in, and getting back in -->
+<section class="band" id="safety" aria-labelledby="safety-title">
+  <div class="wrap">
+    <div class="band-head">
+      <h2 id="safety-title">Easy to move in. Hard to get locked out.</h2>
+      <p class="band-lede">Bring your passwords from the app or browser you use now. Then set up the ways back in, because nobody can look up your account password for you.</p>
+    </div>
+
+    <div class="safety-grid">
+      <div class="import">
+        <figure class="shot">
+          <img src="assets/img/mac-import.webp" width="2000" height="1267" loading="lazy" alt="The Import window on the Mac, where you say what each column of a CSV file holds.">
+        </figure>
+        <h3>Bring your passwords over in a few minutes</h3>
+        <p>Passwards has steps for each of these. For any other app, save a CSV file there.</p>
+        <ul class="sources" aria-label="Apps and browsers you can import from">
+          <li>1Password</li><li>Apple Passwords or Safari</li><li>Google Chrome</li><li>Microsoft Edge</li><li>Brave</li><li>Firefox</li><li>Bitwarden</li><li>LastPass</li><li>Dashlane</li><li>KeePass or KeePassXC</li><li>Another app (CSV)</li>
+        </ul>
+      </div>
+
+      <div class="nets">
+        <article class="kit" aria-label="A picture of an Emergency Kit">
+          <div class="kit-paper" aria-hidden="true">
+            <div class="kit-head"><img src="assets/img/icon-180.png" alt="" width="30" height="30"><b>Emergency Kit</b></div>
+            <dl>
+              <dt>Email address</dt><dd>maya@example.com</dd>
+              <dt>Secret Key</dt><dd class="mono" data-kit-key>A3-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX</dd>
+              <dt>Account password</dt><dd class="kit-box"></dd>
+            </dl>
+            <div class="kit-code" data-kit-code></div>
+          </div>
+          <div>
+            <h3>The Emergency Kit</h3>
+            <p>One page with your email address and Secret Key, and an empty box where you write your account password by hand. Print it and keep it with your passport.</p>
+          </div>
+        </article>
+        <article class="net">
+          <h3>A recovery code</h3>
+          <p>A long code that starts with <code>RC</code>. It lets you set a new account password if you forget the old one. You make it yourself, and it keeps working after you change your password.</p>
+        </article>
+        <article class="net">
+          <h3>Encrypted backups</h3>
+          <p>One file with your whole vault, locked like the vault itself. Restore it on a new Mac, with or without iCloud.</p>
+        </article>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- What leaves your device -->
+<section class="band band-tint" id="privacy" aria-labelledby="privacy-title">
+  <div class="wrap ledger-grid">
+    <div>
+      <h2 id="privacy-title">Everything Passwards sends to the internet.</h2>
+      <p class="band-lede">It is a short list, so here is all of it.</p>
+    </div>
+    <dl class="ledger">
+      <div><dt>Your encrypted vault</dt><dd>To your own iCloud. You can turn this off, and your vault then stays on that device.</dd></div>
+      <div><dt>Two Watchtower checks</dt><dd>The first 5 characters of a scrambled form of each password, and a download of the list of websites that lost data.</dd></div>
+      <div><dt>Website icons</dt><dd>Each icon comes from the website itself. You can turn this off.</dd></div>
+      <div class="ledger-plain"><dt>What isn't encrypted</dt><dd>Your email address, how many items you have, and when they were changed.</dd></div>
+      <div class="ledger-none"><dt>What isn't on the list</dt><dd>No Passwards account server, no analytics, no advertising. This website is the same: it loads nothing from anyone else.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<!-- Questions -->
+<section class="band" id="questions" aria-labelledby="questions-title">
+  <div class="wrap questions-grid">
+    <div>
+      <h2 id="questions-title">Questions people ask.</h2>
+      <p class="band-lede">The <a href="help/">Help</a> has the rest: every window, every setting and every shortcut.</p>
+    </div>
+    <div class="faq">
+<!-- FAQ:START (written by build.mjs from Passwards/Help/PasswardsHelp.md) -->
+      <details>
+        <summary>Does Passwards work without the internet?</summary>
+        <div><p>Yes. Your vault is on your Mac. Sync, website icons and two Watchtower checks wait until you are online.</p></div>
+      </details>
+      <details>
+        <summary>Can Apple or the makers of Passwards read my passwords?</summary>
+        <div><p>No. They are encrypted before they leave your Mac, and only you have the keys.</p></div>
+      </details>
+      <details>
+        <summary>Why does Passwards ask for Touch ID each time my browser fills in a password?</summary>
+        <div><p>So that no other program can take a password without you.</p></div>
+      </details>
+      <details>
+        <summary>Why was a password I copied gone when I tried to paste it?</summary>
+        <div><p>Passwards clears copied passwords after a while, and when it locks. Copy it again, or choose a longer time in <strong>Settings &gt; General</strong>.</p></div>
+      </details>
+      <details>
+        <summary>I pressed Command-Q, but the icon is still there. Why?</summary>
+        <div><p>Passwards keeps running for Quick Access and your browser. See <a href="help/#the-menu-bar-icon">The Menu Bar Icon</a>.</p></div>
+      </details>
+      <details>
+        <summary>Why don't I see all my items?</summary>
+        <div><p>Maybe a collection is chosen. Press <code>⌘1</code> to see all vaults. Also look at the type menu above the list, and in <strong>Archive</strong> and <strong>Recently Deleted</strong>.</p></div>
+      </details>
+      <details>
+        <summary>An icon is missing or wrong. What can I do?</summary>
+        <div><p>Edit the item and click its icon to choose another one. Website icons can be turned on in <strong>Settings &gt; Privacy</strong>.</p></div>
+      </details>
+<!-- FAQ:END -->
+    </div>
+  </div>
+</section>
+
+<!-- Get it -->
+<section class="band get" id="get" aria-labelledby="get-title">
+  <div class="wrap get-grid">
+    <div>
+      <h2 id="get-title">Get Passwards.</h2>
+      <p class="band-lede">Passwards isn't in the App Store, and there is nothing to download yet. Its source is public, and you build the apps yourself with Xcode.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="https://github.com/kodkode/Passwards" rel="noopener">See the source on GitHub</a>
+        <a class="btn btn-quiet" href="help/">Read the Help</a>
+      </div>
+    </div>
+    <div class="get-steps">
+      <ol class="steps">
+        <li><strong>Get the source.</strong>
+          <pre><code>git clone https://github.com/kodkode/Passwards.git</code></pre></li>
+        <li><strong>Try it first.</strong> This builds a test copy of the Mac app with a made-up account and sample items. It needs Xcode, but no Apple Developer account, and it stays apart from iCloud and Touch ID.
+          <pre><code>cd Passwards
+scripts/build-test-app.sh build/test
+open -n "build/test/Passwards Test.app" --args -testReset YES -testSeed YES</code></pre></li>
+        <li><strong>To use it for real,</strong> open <code>Passwards.xcodeproj</code> in Xcode and put in your own team and names. The project is set up for its maker's Apple Developer account: its bundle IDs, app group and iCloud container are that account's. iCloud sync needs a paid account.</li>
+      </ol>
+      <p class="fine">Needs macOS 15 or later on the Mac and iOS 18 or later on the iPhone. The Safari extension needs Safari 18.4 or later.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-top">
+      <div class="footer-brand"><img src="assets/img/icon-180.png" alt="" width="40" height="40">Passwards</div>
+      <nav aria-label="Footer">
+        <a href="help/">Help</a>
+        <a href="help/#how-your-data-is-protected">How your data is protected</a>
+        <a href="help/#keyboard-shortcuts">Keyboard shortcuts</a>
+        <a href="https://github.com/kodkode/Passwards" rel="noopener">Source on GitHub</a>
+      </nav>
+    </div>
+    <div class="footer-notes">
+      <p>Passwards is an independent project. 1Password, Bitwarden, LastPass, Dashlane, KeePass and the other names on this page belong to their owners, and Passwards isn't connected to any of them.</p>
+      <p>The checks for stolen passwords and websites use data from <a href="https://haveibeenpwned.com" rel="noopener">Have I Been Pwned</a> (CC BY 4.0). Memorable passwords use the long word list of the Electronic Frontier Foundation. The typefaces are Fredoka, DM Sans and Geist Mono, under the SIL Open Font License.</p>
+      <p>The screenshots show the real apps with a made-up account.</p>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

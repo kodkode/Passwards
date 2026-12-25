@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Passwards Help</title>
+<meta name="description" content="How to use Passwards on your Mac and iPhone: setting up, everyday use, your browser, security, backups and the developer tools.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="../assets/img/icon-64.png" type="image/png">
+<link rel="apple-touch-icon" href="../assets/img/icon-180.png">
+<link rel="preload" href="../assets/fonts/Fredoka.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="../assets/fonts/DMSans.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="../assets/css/base.css">
+<link rel="stylesheet" href="../assets/css/help.css">
+<script src="../assets/js/theme.js"></script>
+<script type="module" src="../assets/js/help.js"></script>
+</head>
+<body>
+<!-- Written by website/build.mjs from Passwards/Help/PasswardsHelp.md. Change that file, not this one. -->
+<nav class="nav" aria-label="Main">
+  <a class="nav-brand" href="../"><img src="../assets/img/icon-180.png" alt="" width="34" height="34">Passwards</a>
+  <ul class="nav-links" id="nav-links">
+    <li><a href="../#keys">Security</a></li>
+    <li><a href="../#everyday">Every day</a></li>
+    <li><a href="../#watchtower">Watchtower</a></li>
+    <li><a href="../#devices">iPhone</a></li>
+    <li><a href="../#developers">Developers</a></li>
+    <li><a href="./" aria-current="page">Help</a></li>
+  </ul>
+  <button class="icon-btn theme-btn" type="button" aria-label="Switch between light and dark">
+    <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+    <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>
+  </button>
+  <a class="btn btn-primary btn-small" href="../#get">Get Passwards</a>
+  <button class="icon-btn nav-menu-btn" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-links">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+</nav>
+
+<div class="help wrap">
+  <aside class="help-side">
+    <label class="help-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+      <span class="visually-hidden">Search the Help</span>
+      <input type="search" placeholder="Search the Help" autocomplete="off" data-help-search>
+    </label>
+    <div class="help-results" data-help-results hidden></div>
+    <nav class="help-nav" aria-label="Help articles" data-help-nav>
+      <section>
+        <h2>Getting Started</h2>
+        <ul><li><a href="#welcome-to-passwards">Welcome to Passwards</a></li><li><a href="#setting-up-your-account">Setting Up Your Account</a></li><li><a href="#your-secret-key-and-emergency-kit">Your Secret Key and Emergency Kit</a></li><li><a href="#bringing-your-passwords-over">Bringing Your Passwords Over</a></li><li><a href="#adding-another-device">Adding Another Device</a></li></ul>
+      </section>
+      <section>
+        <h2>Everyday Use</h2>
+        <ul><li><a href="#the-main-window">The Main Window</a></li><li><a href="#adding-and-editing-items">Adding and Editing Items</a></li><li><a href="#the-item-page">The Item Page</a></li><li><a href="#types-of-items">Types of Items</a></li><li><a href="#finding-items">Finding Items</a></li><li><a href="#vaults">Vaults</a></li><li><a href="#collections">Collections</a></li><li><a href="#keeping-items-in-order">Keeping Items in Order</a></li><li><a href="#deleted-items-and-earlier-versions">Deleted Items and Earlier Versions</a></li><li><a href="#quick-access">Quick Access</a></li><li><a href="#the-menu-bar-icon">The Menu Bar Icon</a></li><li><a href="#keyboard-shortcuts">Keyboard Shortcuts</a></li></ul>
+      </section>
+      <section>
+        <h2>Passwords and Security</h2>
+        <ul><li><a href="#the-password-generator">The Password Generator</a></li><li><a href="#one-time-passwords">One-Time Passwords</a></li><li><a href="#watchtower">Watchtower</a></li></ul>
+      </section>
+      <section>
+        <h2>Your Browser</h2>
+        <ul><li><a href="#setting-up-your-browser">Setting Up Your Browser</a></li><li><a href="#filling-and-saving-logins">Filling and Saving Logins</a></li></ul>
+      </section>
+      <section>
+        <h2>Security and Privacy</h2>
+        <ul><li><a href="#how-your-data-is-protected">How Your Data Is Protected</a></li><li><a href="#locking-and-unlocking">Locking and Unlocking</a></li><li><a href="#icloud-sync">iCloud Sync</a></li><li><a href="#recovery-codes">Recovery Codes</a></li><li><a href="#if-you-forget-your-password">If You Forget Your Password</a></li><li><a href="#if-your-vault-cant-be-opened">If Your Vault Can't Be Opened</a></li><li><a href="#changing-your-password-or-leaving">Changing Your Password or Leaving</a></li></ul>
+      </section>
+      <section>
+        <h2>Backups and Export</h2>
+        <ul><li><a href="#encrypted-backups">Encrypted Backups</a></li><li><a href="#exporting-your-items">Exporting Your Items</a></li></ul>
+      </section>
+      <section>
+        <h2>Developer Tools</h2>
+        <ul><li><a href="#ssh-agent">SSH Agent</a></li><li><a href="#the-passwards-command">The passwards Command</a></li><li><a href="#developer-activity">Developer Activity</a></li></ul>
+      </section>
+      <section>
+        <h2>Reference</h2>
+        <ul><li><a href="#settings">Settings</a></li><li><a href="#questions-and-answers">Questions and Answers</a></li></ul>
+      </section>
+    </nav>
+  </aside>
+  <main class="help-main" id="main">
+
+    <article class="article" id="welcome-to-passwards" data-title="Welcome to Passwards">
+      <p class="article-group">Getting Started</p>
+      <h1>Welcome to Passwards</h1>
+<p>Passwards keeps your passwords, cards, notes and other private information in one place on your Mac. Everything is encrypted, which means it is scrambled so that only you can read it.</p>
+<p>You remember one password: your <strong>account password</strong>. Passwards remembers the rest.</p>
+<h3 id="your-first-steps">Your first steps</h3>
+<ol><li value="1"><a href="#setting-up-your-account">Create your account</a> and save your Emergency Kit.</li><li value="2"><a href="#bringing-your-passwords-over">Bring your passwords over</a> from your old app or browser.</li><li value="3"><a href="#setting-up-your-browser">Set up your browser</a>, so Passwards can fill in your logins.</li><li value="4"><a href="#recovery-codes">Make a recovery code</a>, in case you forget your account password.</li></ol>
+<p>The <strong>Getting started</strong> card in the main window helps you with these steps too.</p>
+<h3 id="words-you-will-see">Words you will see</h3>
+<div class="table"><table><thead><tr><th scope="col">Word</th><th scope="col">What it means</th></tr></thead><tbody><tr><td>Item</td><td>One thing you save, such as a login, a card or a note</td></tr><tr><td>Vault</td><td>A named place that holds items, such as Personal or Work</td></tr><tr><td>Account password</td><td>The one password you type to open Passwards</td></tr><tr><td>Secret Key</td><td>A long code, made on your Mac, that protects your account together with your password</td></tr><tr><td>Emergency Kit</td><td>A page with your email address and Secret Key, to print and keep safe</td></tr><tr><td>Recovery code</td><td>A code that lets you set a new account password if you forget the old one</td></tr></tbody></table></div>
+      <nav class="article-next" aria-label="More articles">
+        <span></span>
+        <a href="#setting-up-your-account" rel="next"><span>After this</span>Setting Up Your Account</a>
+      </nav>
+    </article>
+
+    <article class="article" id="setting-up-your-account" data-title="Setting Up Your Account">
+      <p class="article-group">Getting Started</p>
+      <h1>Setting Up Your Account</h1>
+<p>When you open Passwards for the first time, click <strong>Create Your Account</strong>.</p>
+<ol><li value="1">Type your email address and choose an account password. It needs at least 10 characters. Four words that have nothing to do with each other make a good one.</li><li value="2">Click <strong>Save Emergency Kit…</strong> and keep the file somewhere safe. Then tick <strong>I’ve kept my Secret Key somewhere safe</strong> and click <strong>Open Passwards</strong>.</li><li value="3">If your Mac has Touch ID, Passwards offers to turn it on. Then you can unlock with your finger.</li></ol>
+<p class="callout">Nobody can look up your account password for you. Write it on your printed Emergency Kit, or make a <a href="#recovery-codes">recovery code</a>.</p>
+<h3 id="the-other-choices-on-the-first-screen">The other choices on the first screen</h3>
+<ul><li><strong>Sign In to an Existing Account</strong>: you already use Passwards on another device. See <a href="#adding-another-device">Adding Another Device</a>.</li><li><strong>Restore from a Backup File…</strong>: you have an <a href="#encrypted-backups">encrypted backup</a>.</li><li><strong>Use a Recovery Code</strong>: you forgot your account password, but you have a recovery code.</li></ul>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#welcome-to-passwards" rel="prev"><span>Before this</span>Welcome to Passwards</a>
+        <a href="#your-secret-key-and-emergency-kit" rel="next"><span>After this</span>Your Secret Key and Emergency Kit</a>
+      </nav>
+    </article>
+
+    <article class="article" id="your-secret-key-and-emergency-kit" data-title="Your Secret Key and Emergency Kit">
+      <p class="article-group">Getting Started</p>
+      <h1>Your Secret Key and Emergency Kit</h1>
+<p>Your account has two keys: the account password that you remember, and the Secret Key that Passwards makes for you. A new device needs both. Someone who guesses your password still can't open your vault without the Secret Key.</p>
+<p>On your own Mac you don't type the Secret Key. Passwards keeps it in the Mac's Keychain.</p>
+<h3 id="the-emergency-kit">The Emergency Kit</h3>
+<p>The Emergency Kit is one page with your email address and your Secret Key. It has an empty box for your account password. It also has a square code that another device can read, so you don't have to type the Secret Key. Your account password is never in the code. Print the page, write the password in the box by hand, and keep the paper somewhere safe, for example with your passport.</p>
+<h3 id="see-them-again">See them again</h3>
+<p>Open <strong>Settings &gt; Account</strong>.</p>
+<ul><li><strong>Secret Key</strong>: click <strong>Show…</strong> and type your account password.</li><li><strong>Emergency Kit</strong>: click <strong>Open…</strong> and use Touch ID or your account password. You can then save it as a PDF or print it.</li></ul>
+<p class="callout">Do this while Passwards works on at least one of your devices. If you lose every device and also the Secret Key, only a recovery code can help you.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#setting-up-your-account" rel="prev"><span>Before this</span>Setting Up Your Account</a>
+        <a href="#bringing-your-passwords-over" rel="next"><span>After this</span>Bringing Your Passwords Over</a>
+      </nav>
+    </article>
+
+    <article class="article" id="bringing-your-passwords-over" data-title="Bringing Your Passwords Over">
+      <p class="article-group">Getting Started</p>
+      <h1>Bringing Your Passwords Over</h1>
+<p>You can move your passwords from another app or browser in a few minutes.</p>
+<ol><li value="1">Choose <strong>File &gt; Import…</strong>.</li><li value="2">Pick the app or browser you use now. Passwards shows you how to save a file from it.</li><li value="3">Drop that file into the window, or click <strong>Choose File…</strong>.</li><li value="4">Pick where the items go: into a new vault or into one you have. Some files also let you keep the same vaults as before.</li><li value="5">Start the import. At the end you see how many items were added.</li></ol>
+<p>Passwards has steps for 1Password, Apple Passwords or Safari, Google Chrome, Microsoft Edge, Brave, Firefox, Bitwarden, LastPass, Dashlane, and KeePass or KeePassXC. For any other app, save a CSV file there and choose <strong>Another app (CSV)</strong>. A CSV file is a simple table. Passwards may ask you what each column holds.</p>
+<p>The window starts with the vault you have open, or else with your usual one.</p>
+<p>If something couldn't be added, you see a list with the reasons. If you stop before the end, nothing is added. Items you had already deleted in the other app go to <strong>Recently Deleted</strong>.</p>
+<p class="callout">Delete the file afterwards. It isn't encrypted, so anyone who opens it can read your passwords.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#your-secret-key-and-emergency-kit" rel="prev"><span>Before this</span>Your Secret Key and Emergency Kit</a>
+        <a href="#adding-another-device" rel="next"><span>After this</span>Adding Another Device</a>
+      </nav>
+    </article>
+
+    <article class="article" id="adding-another-device" data-title="Adding Another Device">
+      <p class="article-group">Getting Started</p>
+      <h1>Adding Another Device</h1>
+<p>Your devices share one vault through iCloud. Use the same Apple Account on all of them, and leave <a href="#icloud-sync">iCloud sync</a> on.</p>
+<h3 id="on-the-device-you-use-now">On the device you use now</h3>
+<p>Open <strong>Settings &gt; Account</strong>. Beside <strong>Another Mac or iPhone</strong>, click <strong>Set Up…</strong>. After you show that it's you, your email address and Secret Key appear for one minute. Make sure nobody else can see your screen.</p>
+<h3 id="on-your-iphone">On your iPhone</h3>
+<ol><li value="1">Open Passwards and choose to sign in to an existing account.</li><li value="2">Tap <strong>Scan Code from Your Mac</strong> and point the camera at the code on your Mac. If you don't see the button, type the Secret Key.</li><li value="3">Type your account password.</li></ol>
+<h3 id="on-the-new-mac">On the new Mac</h3>
+<ol><li value="1">Open Passwards and click <strong>Sign In to an Existing Account</strong>. Passwards finds your account in iCloud.</li><li value="2">Type your account password.</li><li value="3">Type your Secret Key. You can also click <strong>Read from Emergency Kit…</strong> and choose the saved PDF, or a photo or scan of the page. The file is read on your Mac and isn't sent anywhere.</li></ol>
+<p>If you forgot the password, use your recovery code on this screen instead.</p>
+<p>If you don't use iCloud, make an <a href="#encrypted-backups">encrypted backup</a> on the old Mac and restore it on the new one. The two Macs then don't stay the same.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#bringing-your-passwords-over" rel="prev"><span>Before this</span>Bringing Your Passwords Over</a>
+        <a href="#the-main-window" rel="next"><span>After this</span>The Main Window</a>
+      </nav>
+    </article>
+
+    <article class="article" id="the-main-window" data-title="The Main Window">
+      <p class="article-group">Everyday Use</p>
+      <h1>The Main Window</h1>
+<p>The window has three parts: the sidebar on the left, the list of items in the middle, and the item you chose on the right.</p>
+<h3 id="at-the-top">At the top</h3>
+<ul><li>The arrows take you back and forward, as in a browser.</li><li>The search field finds items in your vaults.</li><li><strong>New Item</strong> adds something new.</li></ul>
+<h3 id="the-sidebar">The sidebar</h3>
+<ul><li>Your name at the top opens the account menu. It has your profile, your collections, the iCloud status, the password generator, Settings, this Help and <strong>Lock</strong>.</li><li><strong>All Items</strong> and <strong>Favorites</strong> show your items. <strong>Watchtower</strong> shows what to fix. <strong>Developer</strong> has tools for programmers.</li><li>Below are your vaults and tags, then <strong>Archive</strong> and <strong>Recently Deleted</strong>.</li></ul>
+<p>You can hide the parts you don't use. Choose <strong>View &gt; Show in Sidebar</strong>, or open <strong>Settings &gt; Appearance</strong>. There you can also show your item types in the sidebar, under <strong>Categories</strong>.</p>
+<h3 id="the-list">The list</h3>
+<p>Use the menu above the list to show only one type of item. The sort button changes the order. <strong>Recently Used</strong> and <strong>Frequently Used</strong> are counted on this Mac only.</p>
+<p>Double-click an item to open it in its own window. That window stays on top of others. You can turn this off in <strong>Settings &gt; General</strong>. Click a vault's or tag's name in the sidebar to change what the list shows.</p>
+<h3 id="size">Size</h3>
+<p>Press <code>⌘+</code> or <code>⌘−</code> to make everything larger or smaller, and <code>⌘0</code> to go back. <strong>View &gt; Density &gt; Compact</strong> fits more items on the screen.</p>
+<h3 id="with-the-keyboard">With the keyboard</h3>
+<p>Use the left and right arrows to go between the sidebar, the list and the item. In each of them, <code>⌘C</code> copies the item's main field and Delete archives the item. Up and down scroll the open item.</p>
+<h3 id="your-profile">Your profile</h3>
+<p>Choose <strong>Profile…</strong> in the account menu to pick the identity and the payment card you use most. Click <strong>Show</strong> to open one. Your choice stays on this Mac.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#adding-another-device" rel="prev"><span>Before this</span>Adding Another Device</a>
+        <a href="#adding-and-editing-items" rel="next"><span>After this</span>Adding and Editing Items</a>
+      </nav>
+    </article>
+
+    <article class="article" id="adding-and-editing-items" data-title="Adding and Editing Items">
+      <p class="article-group">Everyday Use</p>
+      <h1>Adding and Editing Items</h1>
+<h3 id="add-an-item">Add an item</h3>
+<ol><li value="1">Click <strong>New Item</strong>, or press <code>⌘N</code>.</li><li value="2">Pick a type. You can also type the name of a website, such as GitHub, and choose it from the list. The login then already has its name and address. These names come from a list inside Passwards. Nothing you type is sent anywhere.</li><li value="3">Fill in what you know and click <strong>Save</strong>.</li></ol>
+<p>A new item goes into the vault you are looking at, or into your usual vault. You can choose another one at the top while you add the item.</p>
+<h3 id="change-an-item">Change an item</h3>
+<p>Click <strong>Edit</strong>, or press <code>⌘E</code>. Click <strong>Save</strong> (<code>⌘S</code>) to keep your changes, or <strong>Cancel</strong> (<code>esc</code>) to leave. If you go somewhere else first, Passwards asks what to do with your changes.</p>
+<p>If Passwards locks while you are editing, your changes come back after you unlock. New files and a new icon picture must be chosen again.</p>
+<h3 id="what-you-can-do-while-editing">What you can do while editing</h3>
+<ul><li><strong>Add more</strong> adds a field: text, an address, a date, a one-time password, a security question, a location, a file, a link to another item, or a new section. You can link other items only after the item was saved once.</li><li>Click a field's name to change it. The minus button removes the field.</li><li>Drag the three lines beside a field to move it.</li><li>Click the icon to choose a symbol and a color, or a picture of your own.</li><li>In a password field, click <strong>Create a New Password</strong> to open the <a href="#the-password-generator">generator</a>.</li><li><strong>Add a tag</strong> gives the item a <a href="#tags">tag</a>.</li><li>A date can have a reminder. Each item has one reminder.</li></ul>
+<p>Files can be up to 25 MB each. To keep a whole folder, compress it in Finder first.</p>
+<h3 id="where-a-login-is-offered">Where a login is offered</h3>
+<p>In a login, click the sliders button beside a website to choose where your browser offers the login:</p>
+<ul><li><strong>Anywhere on this website</strong>: on every page of the site. This is the normal choice.</li><li><strong>Only on this exact host</strong>: only on this exact address, for example <code>mail.example.com</code> but not <code>shop.example.com</code>.</li><li><strong>Never on this website</strong>.</li></ul>
+<p>Update Passwards on all your devices before you use this. Older versions remove your choice when they save the item.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#the-main-window" rel="prev"><span>Before this</span>The Main Window</a>
+        <a href="#the-item-page" rel="next"><span>After this</span>The Item Page</a>
+      </nav>
+    </article>
+
+    <article class="article" id="the-item-page" data-title="The Item Page">
+      <p class="article-group">Everyday Use</p>
+      <h1>The Item Page</h1>
+<p>Click a row to copy its value. Click a website to open it.</p>
+<p>Point at a row and click its small arrow to see more. There you can show or hide a password, show the value in large letters, or see earlier passwords. Some rows have more there, such as sending an email, calling a number or seeing an address in Maps.</p>
+<p>The three-dot button at the top has everything else: add to Favorites, move, duplicate, archive and delete. The <strong>Item</strong> menu in the menu bar has the same commands.</p>
+<p>Click the account and vault at the top of an item to see where it is. There you can move it or show everything in that vault.</p>
+<h3 id="copied-passwords">Copied passwords</h3>
+<p>A copied password or code is removed from the clipboard after 90 seconds, and always when Passwards locks. You can change the time in <strong>Settings &gt; General</strong>.</p>
+<h3 id="show-in-large-type">Show in Large Type</h3>
+<p>This shows a value in big letters, each with a number below it. It helps when you type a password on another device or read it to someone. You can make the window larger. It closes when Passwards locks.</p>
+<h3 id="files">Files</h3>
+<p>Click a file to look at it, or choose <strong>Download…</strong> from its arrow menu. The copy made for looking is deleted when you close it.</p>
+<h3 id="wi-fi-code">Wi-Fi code</h3>
+<p>A Wireless Router item with a network name and password has <strong>Show Wi-Fi QR Code</strong>. Point a phone's camera at the code to join the network. Anyone who scans the code can read the password. To see the code at once, turn on <strong>Always show Wi-Fi QR codes</strong> in <strong>Settings &gt; Security</strong>.</p>
+<h3 id="notes">Notes</h3>
+<p>You can format notes with simple signs:</p>
+<div class="table"><table><thead><tr><th scope="col">You type</th><th scope="col">You get</th></tr></thead><tbody><tr><td><code># Heading</code></td><td>A heading</td></tr><tr><td><code>**bold**</code></td><td>Bold text</td></tr><tr><td><code>*italic*</code></td><td>Italic text</td></tr><tr><td><code>~~crossed out~~</code></td><td>Crossed out text</td></tr><tr><td><code>- one</code></td><td>A list</td></tr><tr><td><code>&gt; quote</code></td><td>A quote</td></tr></tbody></table></div>
+<p>Web addresses that start with https become links. To see your notes exactly as you typed them, turn off <strong>Format notes with Markdown</strong> in <strong>Settings &gt; General</strong>.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#adding-and-editing-items" rel="prev"><span>Before this</span>Adding and Editing Items</a>
+        <a href="#types-of-items" rel="next"><span>After this</span>Types of Items</a>
+      </nav>
+    </article>
+
+    <article class="article" id="types-of-items" data-title="Types of Items">
+      <p class="article-group">Everyday Use</p>
+      <h1>Types of Items</h1>
+<p>Passwards has 22 types of items. Each one starts with the fields it usually needs, and you can add your own.</p>
+<div class="table"><table><thead><tr><th scope="col">Type</th><th scope="col">For example</th></tr></thead><tbody><tr><td>Login</td><td>A website or app with a username and password</td></tr><tr><td>Password</td><td>Only a password, for example for a computer</td></tr><tr><td>Secure Note</td><td>Private text</td></tr><tr><td>Credit Card</td><td>Number, expiry date and PIN</td></tr><tr><td>Bank Account</td><td>Account number and IBAN</td></tr><tr><td>Identity</td><td>Your name, address and phone numbers</td></tr><tr><td>Passport, Driver License, Social Security Number</td><td>Official papers and numbers</td></tr><tr><td>Document</td><td>A file, such as a scan or a contract</td></tr><tr><td>Medical Record</td><td>Visits and medication</td></tr><tr><td>Membership, Reward Program, Outdoor License</td><td>Member numbers and cards</td></tr><tr><td>Email Account</td><td>The settings of your mail server</td></tr><tr><td>Wireless Router</td><td>Your Wi-Fi name and password</td></tr><tr><td>Software License</td><td>A license key</td></tr><tr><td>Crypto Wallet</td><td>A recovery phrase and wallet address</td></tr><tr><td>Server, Database, API Credential, SSH Key</td><td>Sign-in details for programmers</td></tr></tbody></table></div>
+<p>A Password item becomes a Login when you add a username.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#the-item-page" rel="prev"><span>Before this</span>The Item Page</a>
+        <a href="#finding-items" rel="next"><span>After this</span>Finding Items</a>
+      </nav>
+    </article>
+
+    <article class="article" id="finding-items" data-title="Finding Items">
+      <p class="article-group">Everyday Use</p>
+      <h1>Finding Items</h1>
+<p>Press <code>⌘F</code> and start typing. Passwards looks at titles, usernames, websites, tags, notes and other fields that aren't hidden. It never searches inside passwords. Archived and deleted items aren't searched. In the item you open, the words you searched for are marked.</p>
+<p>Press Return to open the marked result, or <code>⌘</code> and Return to see all results as a list. Clear the search field to go back to where you were. An empty search field shows your recent searches. <strong>Clear Recents</strong> removes them.</p>
+<p>To search only the list you are looking at, press <code>⌥⌘F</code>.</p>
+<h3 id="search-more-exactly">Search more exactly</h3>
+<p>Type one of these in the search field. You can add other words after it.</p>
+<div class="table"><table><thead><tr><th scope="col">Type this</th><th scope="col">To find</th></tr></thead><tbody><tr><td><code>=favorite</code></td><td>Your favorites</td></tr><tr><td><code>=untagged</code></td><td>Items without a tag</td></tr><tr><td><code>=tag:Travel</code></td><td>Items with this tag</td></tr><tr><td><code>=location</code></td><td>Items with a location</td></tr><tr><td><code>=category:Login</code></td><td>Items of this type</td></tr><tr><td><code>=vault:Work</code></td><td>Items in this vault</td></tr><tr><td><code>&quot;my bank&quot;</code></td><td>These exact words together</td></tr></tbody></table></div>
+<p>If a name has a space in it, use quotes: <code>=vault:&quot;My Family&quot;</code>.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#types-of-items" rel="prev"><span>Before this</span>Types of Items</a>
+        <a href="#vaults" rel="next"><span>After this</span>Vaults</a>
+      </nav>
+    </article>
+
+    <article class="article" id="vaults" data-title="Vaults">
+      <p class="article-group">Everyday Use</p>
+      <h1>Vaults</h1>
+<p>Vaults keep different things apart, for example Personal and Work. Your items are always in one vault each.</p>
+<ul><li><strong>New vault</strong>: click the plus sign beside <strong>Vaults</strong> in the sidebar.</li><li><strong>Change or delete</strong>: point at the vault, click the three dots, and choose <strong>Edit Vault…</strong> or <strong>Delete Vault…</strong>.</li><li><strong>Move an item</strong>: drag it onto a vault, or choose <strong>Item &gt; Move…</strong>. Items can only link to items in the same vault. Links to items that stay behind are removed.</li><li><strong>Your usual vault</strong>: choose it in <strong>Settings &gt; General</strong>, beside <strong>Save new items in</strong>. <strong>Automatic</strong> means the first vault.</li></ul>
+<p class="callout">Deleting a vault deletes everything in it for good, on all your synced devices. You have to type the vault's name first. Your first vault can't be deleted.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#finding-items" rel="prev"><span>Before this</span>Finding Items</a>
+        <a href="#collections" rel="next"><span>After this</span>Collections</a>
+      </nav>
+    </article>
+
+    <article class="article" id="collections" data-title="Collections">
+      <p class="article-group">Everyday Use</p>
+      <h1>Collections</h1>
+<p>A collection is a group of vaults with a name. Choose one to see only its items, for example only your work vaults.</p>
+<ul><li><strong>Create one</strong>: click your name at the top of the sidebar, then <strong>Create a Collection…</strong>. Give it a name and tick its vaults. Turn on <strong>Include future vaults</strong> if new vaults should be added by themselves.</li><li><strong>Switch</strong>: choose the collection in the same menu, or press <code>⌘2</code> to <code>⌘9</code>. Press <code>⌘1</code> to see all vaults again.</li><li><strong>Change or delete</strong>: choose <strong>Manage Collections…</strong> in the same menu. Deleting a collection never deletes vaults or items.</li></ul>
+<p>The chosen collection also limits search, tags, Watchtower and Quick Access. Your browser still finds the logins from every vault. Collections stay on this Mac.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#vaults" rel="prev"><span>Before this</span>Vaults</a>
+        <a href="#keeping-items-in-order" rel="next"><span>After this</span>Keeping Items in Order</a>
+      </nav>
+    </article>
+
+    <article class="article" id="keeping-items-in-order" data-title="Keeping Items in Order">
+      <p class="article-group">Everyday Use</p>
+      <h1>Keeping Items in Order</h1>
+<h3 id="favorites">Favorites</h3>
+<p>Drag an item onto <strong>Favorites</strong> in the sidebar, or choose <strong>Item &gt; Add to Favorites</strong>.</p>
+<h3 id="tags">Tags</h3>
+<p>Tags are labels you make up yourself. One item can have many. Add them while you edit an item. Use a slash to put one tag inside another, for example <code>Travel/Japan</code>.</p>
+<p>In the sidebar, point at a tag and click the three dots to rename or delete it. This changes the tag on every item that has it. The items themselves stay.</p>
+<h3 id="archive">Archive</h3>
+<p>Archive an item to keep it but not see it every day. It leaves your lists, search and browser suggestions. You find it under <strong>Archive</strong> in the sidebar. <strong>Unarchive</strong> brings it back.</p>
+<h3 id="several-items-at-once">Several items at once</h3>
+<p>Hold <code>⌘</code> and click to choose several items, or press <code>⌘A</code> for all of them. Then move, duplicate, archive or delete them together. You can also drag them onto a vault, a tag, Favorites, Archive or Recently Deleted.</p>
+<p>Most changes show a short message with <strong>Undo</strong>.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#collections" rel="prev"><span>Before this</span>Collections</a>
+        <a href="#deleted-items-and-earlier-versions" rel="next"><span>After this</span>Deleted Items and Earlier Versions</a>
+      </nav>
+    </article>
+
+    <article class="article" id="deleted-items-and-earlier-versions" data-title="Deleted Items and Earlier Versions">
+      <p class="article-group">Everyday Use</p>
+      <h1>Deleted Items and Earlier Versions</h1>
+<h3 id="get-back-a-deleted-item">Get back a deleted item</h3>
+<p>Deleted items stay in <strong>Recently Deleted</strong> in the sidebar for 30 days. Open the item and click <strong>Restore</strong>. After 30 days it is deleted for good, on all your synced devices.</p>
+<p>To delete it sooner, click <strong>Delete Permanently…</strong>. This can't be undone.</p>
+<p class="callout">If another device has a change to the item that wasn't synced yet, the item comes back, so that the change isn't lost. You can then delete it again.</p>
+<h3 id="get-back-an-earlier-version">Get back an earlier version</h3>
+<p>Every time you save a change, Passwards keeps the version before it.</p>
+<ol><li value="1">Open the item and click <strong>Last edited</strong> at the bottom.</li><li value="2">Click <strong>View item history</strong>.</li><li value="3">Choose a date to see the item as it was.</li><li value="4">Click <strong>Restore This Version</strong>.</li></ol>
+<p>Your present version isn't lost. It joins the history. To see only old passwords, click <strong>View password history</strong>.</p>
+<p>Item history stays on the Mac where you made the change. It doesn't sync.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#keeping-items-in-order" rel="prev"><span>Before this</span>Keeping Items in Order</a>
+        <a href="#quick-access" rel="next"><span>After this</span>Quick Access</a>
+      </nav>
+    </article>
+
+    <article class="article" id="quick-access" data-title="Quick Access">
+      <p class="article-group">Everyday Use</p>
+      <h1>Quick Access</h1>
+<p>Quick Access is a small search window that you can open from any app.</p>
+<p>Press <code>⌥⌘\</code> on macOS 27, or <code>⇧⌘Space</code> on earlier versions. If you already had another shortcut, it stays the same. You can choose your own in <strong>Settings &gt; Keyboard Shortcuts</strong>.</p>
+<p>Before you type, you see items that fit the app you are using, and items you use often. Type to find others.</p>
+<div class="table"><table><thead><tr><th scope="col">Press</th><th scope="col">To</th></tr></thead><tbody><tr><td>Return</td><td>Open the website and fill in the login, or show the item</td></tr><tr><td><code>⌘C</code></td><td>Copy the username</td></tr><tr><td><code>⇧⌘C</code></td><td>Copy the password</td></tr><tr><td><code>⌥⌘C</code></td><td>Copy the one-time password</td></tr><tr><td><code>⇧⌘O</code></td><td>Show the item in Passwards</td></tr><tr><td>Right Arrow</td><td>See everything you can do with the item</td></tr><tr><td><code>⌘1</code></td><td>Search all vaults</td></tr><tr><td><code>⌘2</code> to <code>⌘9</code></td><td>Search one collection</td></tr><tr><td><code>esc</code></td><td>Go one step back, and then close</td></tr></tbody></table></div>
+<p>Quick Access copies for you, but it doesn't type into other apps. Paste with <code>⌘V</code>.</p>
+<p>You can drag the window to another place, and it stays there. If Passwards is locked, unlock it right there.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#deleted-items-and-earlier-versions" rel="prev"><span>Before this</span>Deleted Items and Earlier Versions</a>
+        <a href="#the-menu-bar-icon" rel="next"><span>After this</span>The Menu Bar Icon</a>
+      </nav>
+    </article>
+
+    <article class="article" id="the-menu-bar-icon" data-title="The Menu Bar Icon">
+      <p class="article-group">Everyday Use</p>
+      <h1>The Menu Bar Icon</h1>
+<p>The Passwards icon at the top right of your screen shows if Passwards is locked. Click it for a short menu. In <strong>Settings &gt; General</strong> you can choose that a click opens Quick Access instead. A right-click always opens the menu.</p>
+<p>While the icon is on, Passwards keeps running after you press <code>⌘Q</code> or close the window. That way Quick Access and your browser keep working. To stop Passwards completely, choose <strong>Quit Passwards</strong> from the icon's menu, or press <code>⌥⌘Q</code>.</p>
+<p>To start Passwards when you log in to your Mac, turn on <strong>Start Passwards when I log in</strong> in <strong>Settings &gt; General</strong>. Then only the icon appears.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#quick-access" rel="prev"><span>Before this</span>Quick Access</a>
+        <a href="#keyboard-shortcuts" rel="next"><span>After this</span>Keyboard Shortcuts</a>
+      </nav>
+    </article>
+
+    <article class="article" id="keyboard-shortcuts" data-title="Keyboard Shortcuts">
+      <p class="article-group">Everyday Use</p>
+      <h1>Keyboard Shortcuts</h1>
+<p>Press <code>⌘/</code> to see all shortcuts in the app.</p>
+<div class="table"><table><thead><tr><th scope="col">Press</th><th scope="col">To</th></tr></thead><tbody><tr><td><code>⌘N</code></td><td>Add an item</td></tr><tr><td><code>⌘E</code></td><td>Edit the item</td></tr><tr><td><code>⌘S</code></td><td>Save</td></tr><tr><td><code>⌘F</code></td><td>Search</td></tr><tr><td><code>⌥⌘F</code></td><td>Search in this list</td></tr><tr><td><code>⌘C</code></td><td>Copy the username, or the main field of other items</td></tr><tr><td><code>⇧⌘C</code></td><td>Copy the password</td></tr><tr><td><code>⌥⌘C</code></td><td>Copy the one-time password</td></tr><tr><td><code>⌘R</code></td><td>Show or hide passwords</td></tr><tr><td><code>⇧⌘F</code></td><td>Open the website and fill in the login</td></tr><tr><td><code>⌘O</code></td><td>Open the item in its own window</td></tr><tr><td><code>⌘D</code></td><td>Duplicate the item</td></tr><tr><td><code>⌘⌫</code></td><td>Delete the item</td></tr><tr><td><code>⌘1</code></td><td>Show all vaults</td></tr><tr><td><code>⌘2</code> to <code>⌘9</code></td><td>Show a collection</td></tr><tr><td><code>⌘[</code> and <code>⌘]</code></td><td>Go back and forward</td></tr><tr><td><code>⇧⌘D</code></td><td>Hide or show the sidebar</td></tr><tr><td><code>⌘,</code></td><td>Open Settings</td></tr><tr><td><code>⇧⌘L</code></td><td>Lock Passwards</td></tr></tbody></table></div>
+<p>In <strong>Settings &gt; Keyboard Shortcuts</strong> you can change the ones for Quick Access and Lock. You can also choose one for <strong>Show Passwards</strong>, which works in any app.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#the-menu-bar-icon" rel="prev"><span>Before this</span>The Menu Bar Icon</a>
+        <a href="#the-password-generator" rel="next"><span>After this</span>The Password Generator</a>
+      </nav>
+    </article>
+
+    <article class="article" id="the-password-generator" data-title="The Password Generator">
+      <p class="article-group">Passwords and Security</p>
+      <h1>The Password Generator</h1>
+<p>The generator makes passwords that are hard to guess. Open it in a password field with <strong>Create a New Password</strong>, or with <strong>File &gt; Password Generator…</strong>.</p>
+<div class="table"><table><thead><tr><th scope="col">Type</th><th scope="col">What you get</th></tr></thead><tbody><tr><td>Smart Password</td><td>A strong password that nearly every website accepts</td></tr><tr><td>Random Password</td><td>8 to 100 characters, with or without numbers and symbols</td></tr><tr><td>Memorable Password</td><td>3 to 15 words, easier to read and type</td></tr><tr><td>PIN</td><td>3 to 12 digits. PINs that many people use are left out</td></tr></tbody></table></div>
+<p>Click the round arrow for a new one. Then click <strong>Use</strong> to put it in your item, or <strong>Copy</strong>.</p>
+<p><strong>Recently used</strong> shows the last 20 passwords you used or copied here. This helps if you closed a page too early. The list is encrypted and stays on this Mac. <strong>Clear</strong> empties it.</p>
+<h3 id="how-strong-is-it">How strong is it?</h3>
+<p>Passwards rates passwords as Terrible, Weak, Fair, Good or Fantastic. Long passwords are stronger than short ones with many symbols.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#keyboard-shortcuts" rel="prev"><span>Before this</span>Keyboard Shortcuts</a>
+        <a href="#one-time-passwords" rel="next"><span>After this</span>One-Time Passwords</a>
+      </nav>
+    </article>
+
+    <article class="article" id="one-time-passwords" data-title="One-Time Passwords">
+      <p class="article-group">Passwords and Security</p>
+      <h1>One-Time Passwords</h1>
+<p>Many websites can ask for a second code when you sign in. The code changes every 30 seconds or so. Then a stolen password alone isn't enough. Websites call this two-factor authentication, 2FA or an authenticator app.</p>
+<p>Passwards can make these codes for you.</p>
+<ol><li value="1">On the website, turn on two-factor authentication and choose an authenticator app. The website shows a QR code and often a setup key.</li><li value="2">In Passwards, edit the login and go to the <strong>one-time password</strong> field.</li><li value="3">Paste the setup key. Or take a screenshot of the QR code, click the QR button, and choose the picture from a file or the clipboard.</li><li value="4">Check that the field says it works, and click <strong>Save</strong>.</li><li value="5">Type the code from Passwards on the website to finish.</li></ol>
+<p>The code is then on the item page. Click it to copy it.</p>
+<p>For Steam, paste a key that starts with <code>steam://</code>. The codes then have five letters and digits, as Steam needs them.</p>
+<p class="callout">Save the backup codes the website gives you too. You can keep them in the notes of the same item.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#the-password-generator" rel="prev"><span>Before this</span>The Password Generator</a>
+        <a href="#watchtower" rel="next"><span>After this</span>Watchtower</a>
+      </nav>
+    </article>
+
+    <article class="article" id="watchtower" data-title="Watchtower">
+      <p class="article-group">Passwords and Security</p>
+      <h1>Watchtower</h1>
+<p>Watchtower checks your items and shows what to fix first. Click <strong>Watchtower</strong> in the sidebar.</p>
+<p><strong>Your score</strong> goes from 0 to 1000. It goes up when you replace weak passwords and passwords you use more than once.</p>
+<p><strong>Overall password strength</strong> shows how many of your passwords are strong or weak. Click a color to see those items.</p>
+<h3 id="what-it-finds">What it finds</h3>
+<div class="table"><table><thead><tr><th scope="col">Card</th><th scope="col">What it means</th></tr></thead><tbody><tr><td>Compromised Websites</td><td>Data was stolen from the website after you last changed your password there</td></tr><tr><td>Vulnerable Passwords</td><td>The password is in a list of stolen passwords</td></tr><tr><td>Reused Passwords</td><td>You use the same password in several items</td></tr><tr><td>Weak Passwords</td><td>The password is easy to guess</td></tr><tr><td>Unsecured Websites</td><td>The saved address starts with http, which isn't safe</td></tr><tr><td>Two-Factor Authentication</td><td>The website offers one-time passwords, but your item has none</td></tr><tr><td>Expiring Items</td><td>A card, passport or similar item has expired or will soon</td></tr><tr><td>Duplicate Items</td><td>Exact copies in the same vault</td></tr></tbody></table></div>
+<p>Click a card to see its items. An item with a problem also shows a message with a button that helps, such as <strong>Change Password</strong> or <strong>Use HTTPS</strong>.</p>
+<p>For duplicates, <strong>Remove Extra Copies…</strong> keeps one of each and moves the others to Recently Deleted.</p>
+<h3 id="messages-you-dont-need">Messages you don't need</h3>
+<ul><li><strong>Ignore</strong>: you don't see this message for this item again. To bring it back, click the ignored alerts at the bottom of the Watchtower page, then <strong>Restore</strong>.</li><li><strong>Hide Until Tomorrow</strong>: the message on the item comes back the next day.</li></ul>
+<p>You can turn off each check in <strong>Settings &gt; Privacy</strong>.</p>
+<h3 id="what-is-sent-over-the-internet">What is sent over the internet</h3>
+<p>Your passwords never leave your Mac, and nobody learns which websites you use. Two checks use lists from <a href="https://haveibeenpwned.com" rel="noopener">Have I Been Pwned</a>, a well-known website about stolen data:</p>
+<ul><li>For stolen passwords, Passwards sends the first 5 characters of a scrambled form of each password. It compares the answer on your Mac.</li><li>For websites, Passwards downloads the whole list and compares it on your Mac.</li></ul>
+<p>If you are offline, Watchtower tells you which checks it couldn't finish. Click <strong>Try Again</strong> later.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#one-time-passwords" rel="prev"><span>Before this</span>One-Time Passwords</a>
+        <a href="#setting-up-your-browser" rel="next"><span>After this</span>Setting Up Your Browser</a>
+      </nav>
+    </article>
+
+    <article class="article" id="setting-up-your-browser" data-title="Setting Up Your Browser">
+      <p class="article-group">Your Browser</p>
+      <h1>Setting Up Your Browser</h1>
+<p>With the Passwards extension, your browser can fill in and save your logins. It works in Google Chrome (also Beta, Dev and Canary), Brave, Microsoft Edge, Arc, Vivaldi, Chromium and Safari.</p>
+<h3 id="chrome-brave-edge-arc-vivaldi-and-chromium">Chrome, Brave, Edge, Arc, Vivaldi and Chromium</h3>
+<ol><li value="1">Open <strong>Settings &gt; Browser</strong> in Passwards. Click <strong>Install…</strong> beside your browser.</li><li value="2">In the browser, open the page <code>chrome://extensions</code>. Turn on <strong>Developer mode</strong>, click <strong>Load unpacked</strong>, and choose the <code>BrowserExtension</code> folder from the Passwards project.</li><li value="3">Click the Passwards button in the browser's toolbar and connect. Passwards and the browser both show a 6-digit code.</li><li value="4">If the two codes are the same, click <strong>Connect</strong> in Passwards. If not, click <strong>Cancel</strong>.</li></ol>
+<h3 id="safari">Safari</h3>
+<p>You need Safari 18.4 or later. Open Safari's settings, choose <strong>Extensions</strong> and turn on Passwards. Then do steps 3 and 4 above.</p>
+<h3 id="see-or-stop-a-connection">See or stop a connection</h3>
+<p><strong>Settings &gt; Browser</strong> shows which browsers are connected. <strong>Disconnect…</strong> stops one at once. Disconnect any browser you don't know. If a browser stopped working after you moved the app, click <strong>Repair…</strong>.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#watchtower" rel="prev"><span>Before this</span>Watchtower</a>
+        <a href="#filling-and-saving-logins" rel="next"><span>After this</span>Filling and Saving Logins</a>
+      </nav>
+    </article>
+
+    <article class="article" id="filling-and-saving-logins" data-title="Filling and Saving Logins">
+      <p class="article-group">Your Browser</p>
+      <h1>Filling and Saving Logins</h1>
+<p>Passwards must be open and unlocked.</p>
+<h3 id="fill-in-a-login">Fill in a login</h3>
+<ol><li value="1">Click the username or password field on the website. A small blue lock appears in it, with your logins for this site.</li><li value="2">Choose one with the mouse, or with the arrow keys and Return.</li><li value="3">Approve with Touch ID or your Mac password. Passwards asks every time before a password leaves the app.</li></ol>
+<p>Some pages ask for the username first. Passwards fills it in without asking. Choose the login again when the page asks for the password.</p>
+<p>You can also press <code>⇧⌘.</code> to fill in the page. If you have several logins for it, the list opens instead.</p>
+<h3 id="fill-in-a-one-time-password">Fill in a one-time password</h3>
+<p>Click the field for the code and choose the login. This also needs your approval.</p>
+<p>To have the code copied each time a login is filled, turn on <strong>Copy the one-time password after filling</strong> in <strong>Settings &gt; Browser</strong>. You can then paste it on the next page.</p>
+<h3 id="make-a-new-password">Make a new password</h3>
+<p>On a sign-up page, click the password field and choose <strong>Use a strong password</strong>. <strong>Suggest another</strong> gives you a different one.</p>
+<h3 id="save-a-login">Save a login</h3>
+<p>After you sign in with a new or changed password, a card appears at the top right of the page.</p>
+<ul><li><strong>New login</strong> makes a new item. Check the title, username and vault, then click <strong>Save</strong>.</li><li><strong>Update existing</strong> changes the password of a login you have. The old password stays in its history.</li><li><strong>Not now</strong> saves nothing.</li></ul>
+<h3 id="the-toolbar-button">The toolbar button</h3>
+<p>Click the Passwards button in the toolbar, or press <code>⇧⌘X</code>. You see all your logins, with the ones for this page first. You can fill, copy, make a password, add a favorite, or open a login in the app. <strong>Open and Fill</strong> opens the website in a new tab and fills in the login after you approve it.</p>
+<h3 id="start-from-passwards">Start from Passwards</h3>
+<p>In Passwards or in Quick Access, choose <strong>Open and Fill</strong>. The website opens in your browser and Passwards fills in the login. It doesn't ask for Touch ID, because you started it yourself.</p>
+<h3 id="turn-it-off-for-one-website">Turn it off for one website</h3>
+<p>Choose <strong>Hide on this site</strong> in the list. To turn it on again, go to the site, open the toolbar button, click the Passwards icon at its top left, and choose to show it again. Then reload the page. <strong>Hidden Websites</strong> in the same menu lists all of them.</p>
+<h3 id="if-nothing-appears">If nothing appears</h3>
+<ul><li>Check that Passwards is open and unlocked.</li><li>Reload the page.</li><li>Check that you didn't hide Passwards on this site.</li><li>Check the website address in your item. Passwards fills in a login only on the website it was saved for. If the saved address starts with https, it isn't filled in on an http page.</li><li>Some sign-in forms are inside a separate frame on the page. Passwards can't fill those. Copy the password instead.</li></ul>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#setting-up-your-browser" rel="prev"><span>Before this</span>Setting Up Your Browser</a>
+        <a href="#how-your-data-is-protected" rel="next"><span>After this</span>How Your Data Is Protected</a>
+      </nav>
+    </article>
+
+    <article class="article" id="how-your-data-is-protected" data-title="How Your Data Is Protected">
+      <p class="article-group">Security and Privacy</p>
+      <h1>How Your Data Is Protected</h1>
+<p>Your vault is encrypted on your Mac before it is saved or sent to iCloud. The key is made from two things: your account password and your Secret Key.</p>
+<ul><li><strong>Your account password</strong> is never saved anywhere.</li><li><strong>Your Secret Key</strong> stays in your Mac's Keychain. If you make a recovery code, a locked copy of the Secret Key is also in iCloud, and only the code opens it.</li><li><strong>iCloud</strong> gets your items only in encrypted form. Apple can't read them, and neither can we.</li><li><strong>When Passwards locks</strong>, it forgets the key. Your items can't be read until you unlock again.</li></ul>
+<p>What isn't encrypted: your email address, how many items you have, and when they were changed.</p>
+<h3 id="what-passwards-sends-to-the-internet">What Passwards sends to the internet</h3>
+<ul><li>Your encrypted vault, to your own iCloud. You can turn this off.</li><li>The two Watchtower checks described in <a href="#what-is-sent-over-the-internet">Watchtower</a>.</li><li>Website icons. Each icon comes from the website itself. You can turn this off in <strong>Settings &gt; Privacy</strong>.</li></ul>
+<h3 id="what-you-should-do">What you should do</h3>
+<ul><li>Choose an account password that you use nowhere else.</li><li>Never give your account password, Secret Key or recovery code to anyone, not even to someone who says they are from support.</li><li>Keep your Mac and your apps up to date. Passwards can't protect you from harmful programs that already control your Mac.</li></ul>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#filling-and-saving-logins" rel="prev"><span>Before this</span>Filling and Saving Logins</a>
+        <a href="#locking-and-unlocking" rel="next"><span>After this</span>Locking and Unlocking</a>
+      </nav>
+    </article>
+
+    <article class="article" id="locking-and-unlocking" data-title="Locking and Unlocking">
+      <p class="article-group">Security and Privacy</p>
+      <h1>Locking and Unlocking</h1>
+<h3 id="lock">Lock</h3>
+<p>Press <code>⇧⌘L</code>, or choose <strong>Lock</strong> in the account menu. Passwards also locks by itself, for example when you haven't used your Mac for 10 minutes, when it sleeps, or when you lock the screen. Locking also removes passwords you copied from the clipboard.</p>
+<h3 id="choose-when-it-locks">Choose when it locks</h3>
+<p>Open <strong>Settings &gt; Security</strong>. Click <strong>Choose Preset…</strong> for a quick choice:</p>
+<ul><li><strong>Convenient</strong> locks rarely. For a Mac only you use.</li><li><strong>Balanced</strong> locks when you step away. Right for most people.</li><li><strong>Strict</strong> locks after a minute and asks for the password often. For shared places.</li></ul>
+<p>You can still change each setting afterwards.</p>
+<h3 id="touch-id">Touch ID</h3>
+<p>Turn on <strong>Unlock with Touch ID</strong> in <strong>Settings &gt; Security</strong>. Touch ID works only on this Mac. Turn it on again on each new Mac.</p>
+<p>Now and then Passwards asks for your account password, even with Touch ID on. This helps you remember it. Usually it's every 3 days. You can change this beside <strong>Ask for the account password every</strong>.</p>
+<p>The line under the password field says why Passwards locked, or why Touch ID doesn't work right now.</p>
+<h3 id="messages-after-unlocking">Messages after unlocking</h3>
+<ul><li><strong>Touch ID is off</strong>: read the message. If it says that the fingerprints on your Mac have changed and that wasn't you, check who can use your Mac. Otherwise Passwards just couldn't set it up again. You can turn it on in <strong>Settings &gt; Security</strong>.</li><li><strong>Security settings were put back</strong>: another program changed your security settings. Passwards changed them back. To change them yourself, unlock first and use Settings.</li></ul>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#how-your-data-is-protected" rel="prev"><span>Before this</span>How Your Data Is Protected</a>
+        <a href="#icloud-sync" rel="next"><span>After this</span>iCloud Sync</a>
+      </nav>
+    </article>
+
+    <article class="article" id="icloud-sync" data-title="iCloud Sync">
+      <p class="article-group">Security and Privacy</p>
+      <h1>iCloud Sync</h1>
+<p>Passwards keeps your vault the same on all your devices that use the same Apple Account. It uses your own iCloud. There is no Passwards server.</p>
+<p>Your vaults, items, files and account details sync. Your Secret Key, collections, item history and settings don't.</p>
+<h3 id="is-it-working">Is it working?</h3>
+<p>Click your name at the top of the sidebar to see the iCloud status. To sync at once, open <strong>Settings &gt; Account</strong> and click <strong>Sync Now</strong>.</p>
+<p>If iCloud has a problem and some changes are still waiting, <strong>Offline Items</strong> appears in the sidebar. You can keep working. The changes are sent later.</p>
+<h3 id="if-it-doesnt-work">If it doesn't work</h3>
+<ul><li>Check your internet connection.</li><li>In System Settings, check that you are signed in to iCloud, with the same Apple Account as on your other devices.</li><li><strong>Off: iCloud has a different Passwards account</strong> means that a second Passwards account was made with the same Apple Account. Passwards then stops syncing, so nothing is mixed up. See below.</li></ul>
+<h3 id="replace-another-account-in-icloud">Replace another account in iCloud</h3>
+<p>Do this if you no longer need the other account, for example because you forgot its password.</p>
+<ol><li value="1">Save an <a href="#encrypted-backups">encrypted backup</a> of the vault on this Mac.</li><li value="2">Open <strong>Settings &gt; Account</strong>. Beside the iCloud status, click <strong>Replace…</strong>.</li><li value="3">Show that it's you, check which account will be deleted (both can have the same email address, so look at the number of items and the last change), and type <strong>REPLACE</strong>.</li><li value="4">Click <strong>Replace Account</strong>.</li></ol>
+<p>Passwards deletes the other account and all its items from iCloud, and then uploads the vault on this Mac.</p>
+<p class="callout">This can't be undone. Items of the other account that are only in iCloud are lost.</p>
+<p>Other devices that still use the old account stop syncing. On a Mac, sign out there. On an iPhone, delete the app and install it again. Then sign in with the account of this Mac.</p>
+<h3 id="turn-it-off">Turn it off</h3>
+<p>Open <strong>Settings &gt; Advanced</strong> and turn off <strong>Sync with iCloud</strong>. Your vault stays on this Mac. Make a backup now and then.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#locking-and-unlocking" rel="prev"><span>Before this</span>Locking and Unlocking</a>
+        <a href="#recovery-codes" rel="next"><span>After this</span>Recovery Codes</a>
+      </nav>
+    </article>
+
+    <article class="article" id="recovery-codes" data-title="Recovery Codes">
+      <p class="article-group">Security and Privacy</p>
+      <h1>Recovery Codes</h1>
+<p>A recovery code lets you set a new account password if you forget the old one. It's a long code that starts with <code>RC</code>.</p>
+<h3 id="make-one">Make one</h3>
+<ol><li value="1">Open <strong>Settings &gt; Security</strong> and click <strong>Set Up Recovery Code…</strong>. Type your account password.</li><li value="2">Write the code on paper.</li><li value="3">Type it back, to be sure that you copied it right. Then click <strong>Turn On</strong>.</li></ol>
+<p>The code counts only after the last step. Keep the paper somewhere safe, away from your Mac.</p>
+<p class="callout">Someone who has the code and can get into your iCloud, or has one of your backups, can open your vault. Guard it like your passport.</p>
+<h3 id="later">Later</h3>
+<p>Click <strong>Manage Recovery Code…</strong> in the same place to see the code, replace it or turn it off. The code keeps working when you change your account password. If you replace it, the old code no longer opens your account. It still opens backup files that were allowed to use it.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#icloud-sync" rel="prev"><span>Before this</span>iCloud Sync</a>
+        <a href="#if-you-forget-your-password" rel="next"><span>After this</span>If You Forget Your Password</a>
+      </nav>
+    </article>
+
+    <article class="article" id="if-you-forget-your-password" data-title="If You Forget Your Password">
+      <p class="article-group">Security and Privacy</p>
+      <h1>If You Forget Your Password</h1>
+<h3 id="you-have-a-recovery-code">You have a recovery code</h3>
+<p>On the lock screen, click <strong>Forgot password?</strong>, type the code and choose a new account password. Your items and your Secret Key stay the same.</p>
+<h3 id="you-dont-have-a-code-but-touch-id-still-works">You don't have a code, but Touch ID still works</h3>
+<p>Unlock with Touch ID right away, before Passwards asks for the password again. Then open your items and copy what you need to a safe place. You can't set a new password or make a recovery code without the old password.</p>
+<h3 id="you-have-neither">You have neither</h3>
+<p>Try again calmly. Check Caps Lock and your keyboard language, and look at your printed Emergency Kit. If nothing helps, nobody can open the vault, and we can't either. You can <a href="#start-over">start over</a>.</p>
+<h3 id="you-lost-your-secret-key">You lost your Secret Key</h3>
+<p>If Passwards still works on one of your devices, open <strong>Settings &gt; Account</strong> there and look it up. If not, use your recovery code.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#recovery-codes" rel="prev"><span>Before this</span>Recovery Codes</a>
+        <a href="#if-your-vault-cant-be-opened" rel="next"><span>After this</span>If Your Vault Can't Be Opened</a>
+      </nav>
+    </article>
+
+    <article class="article" id="if-your-vault-cant-be-opened" data-title="If Your Vault Can't Be Opened">
+      <p class="article-group">Security and Privacy</p>
+      <h1>If Your Vault Can't Be Opened</h1>
+<p>You may see the message <strong>Your vault couldn’t be opened</strong>. Your vault is still on your Mac. Do these in order:</p>
+<ol><li value="1">Click <strong>Try Again</strong>. Often the disk is full or a second copy of Passwards is open.</li><li value="2">Restart your Mac and try again.</li><li value="3">If you have a backup file, click <strong>Restore from Backup…</strong>. If that button is gray, click <strong>Erase and Start Over…</strong> first, then <strong>Restore from a Backup File…</strong> on the next screen.</li></ol>
+<h3 id="some-items-couldnt-be-read">Some items couldn't be read</h3>
+<p>If one item is damaged, Passwards shows all the others and tells you above the list how many it couldn't read. Nothing is deleted. A backup may still have the item.</p>
+<h3 id="start-again">Start again</h3>
+<p><strong>Erase and Start Over…</strong> deletes everything Passwards has on this Mac. Use it only if you have a backup, or your account is in iCloud and you know your password and Secret Key.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#if-you-forget-your-password" rel="prev"><span>Before this</span>If You Forget Your Password</a>
+        <a href="#changing-your-password-or-leaving" rel="next"><span>After this</span>Changing Your Password or Leaving</a>
+      </nav>
+    </article>
+
+    <article class="article" id="changing-your-password-or-leaving" data-title="Changing Your Password or Leaving">
+      <p class="article-group">Security and Privacy</p>
+      <h1>Changing Your Password or Leaving</h1>
+<h3 id="change-your-account-password">Change your account password</h3>
+<p>Open <strong>Settings &gt; Account</strong> and click <strong>Change…</strong> beside <strong>Account password</strong>. Use the new password on all your devices. If the old one is written on your Emergency Kit, cross it out. Backups you made before still open with the old password.</p>
+<h3 id="sign-out-on-this-mac">Sign out on this Mac</h3>
+<p>Open <strong>Settings &gt; Account</strong> and click <strong>Sign Out…</strong>. This removes your vault and Secret Key from this Mac only. What is in iCloud stays.</p>
+<p>To come back you need your account password and your Secret Key. Passwards warns you if something isn't in iCloud yet.</p>
+<h3 id="start-over">Start over</h3>
+<p>Open <strong>Settings &gt; Advanced</strong> and click <strong>Reset Passwards on This Mac…</strong>. This deletes everything Passwards has on this Mac. It also works when Passwards is locked. What is in iCloud stays.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#if-your-vault-cant-be-opened" rel="prev"><span>Before this</span>If Your Vault Can't Be Opened</a>
+        <a href="#encrypted-backups" rel="next"><span>After this</span>Encrypted Backups</a>
+      </nav>
+    </article>
+
+    <article class="article" id="encrypted-backups" data-title="Encrypted Backups">
+      <p class="article-group">Backups and Export</p>
+      <h1>Encrypted Backups</h1>
+<p>A backup is one encrypted file with all your vaults, items and files. It helps if you lose your Mac or if iCloud can't help.</p>
+<h3 id="save-a-backup">Save a backup</h3>
+<p>Choose <strong>File &gt; Save Encrypted Backup…</strong>. Keep the file on another disk or in another place.</p>
+<p>If you have a recovery code, you can also allow it to open the backup. The code then always opens this file, even if you replace the code later.</p>
+<p>If an attached file isn't on this Mac, it can't go into the backup. Passwards then tells you which items it belongs to.</p>
+<h3 id="restore-a-backup">Restore a backup</h3>
+<ol><li value="1">Open <strong>Settings &gt; Advanced</strong> and click <strong>Restore from Backup…</strong>. On a new Mac, click <strong>Restore from a Backup File…</strong> on the first screen.</li><li value="2">Choose the file. Its name ends in <code>.pwbackup</code>.</li><li value="3">Type the account password you had when you made the backup, and your Secret Key. Or use your recovery code and choose a new password.</li></ol>
+<p>Restoring turns Touch ID off. Passwards offers to turn it on again.</p>
+<p class="callout">Restoring replaces everything in Passwards on this Mac. Items that are neither in the backup nor in iCloud are lost.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#changing-your-password-or-leaving" rel="prev"><span>Before this</span>Changing Your Password or Leaving</a>
+        <a href="#exporting-your-items" rel="next"><span>After this</span>Exporting Your Items</a>
+      </nav>
+    </article>
+
+    <article class="article" id="exporting-your-items" data-title="Exporting Your Items">
+      <p class="article-group">Backups and Export</p>
+      <h1>Exporting Your Items</h1>
+<p>Use an export to move to another app. To keep a safe copy, make an <a href="#encrypted-backups">encrypted backup</a> instead.</p>
+<p>Choose <strong>File &gt; Export…</strong>, type your account password, and choose all vaults or one of them.</p>
+<div class="table"><table><thead><tr><th scope="col">Format</th><th scope="col">What it holds</th></tr></thead><tbody><tr><td>1PUX</td><td>Everything, with files. Best for another Mac or for 1Password</td></tr><tr><td>CSV</td><td>Only logins and passwords. Most apps can read it</td></tr><tr><td>JSON</td><td>Every item with all fields, but no files</td></tr></tbody></table></div>
+<p>Archived items are included. Items in Recently Deleted are not.</p>
+<p class="callout">An exported file isn't encrypted. Anyone who opens it can read your passwords. Don't send it by email, and delete it when you are done.</p>
+<p>If Passwards warns you about it, don't open the CSV file in Numbers or Excel. Those apps could treat a password as a formula.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#encrypted-backups" rel="prev"><span>Before this</span>Encrypted Backups</a>
+        <a href="#ssh-agent" rel="next"><span>After this</span>SSH Agent</a>
+      </nav>
+    </article>
+
+    <article class="article" id="ssh-agent" data-title="SSH Agent">
+      <p class="article-group">Developer Tools</p>
+      <h1>SSH Agent</h1>
+<p>SSH keys let programmers sign in to servers and to services such as GitHub. Passwards can keep these keys in your vault. The <code>ssh</code> and <code>git</code> commands then use them, and you need no key files on your disk. A private key never leaves Passwards this way.</p>
+<h3 id="turn-it-on">Turn it on</h3>
+<ol><li value="1">Click <strong>Developer</strong> in the sidebar, then <strong>SSH Agent</strong>.</li><li value="2">Turn on the switch at the top.</li><li value="3">Open <strong>Set Up</strong> and follow the steps. For <strong>ssh and Git</strong> you copy some lines into the file <code>~/.ssh/config</code>. For <strong>Every tool in Terminal</strong> you add one line to <code>~/.zshrc</code>.</li><li value="4">Open <strong>Keys</strong>, copy your public key and add it where you sign in, such as GitHub or your server.</li></ol>
+<p>The keys work only while Passwards is open and unlocked.</p>
+<h3 id="add-a-key">Add a key</h3>
+<p>Click <strong>New SSH Key</strong>. In the item, choose <strong>Add Private Key</strong> to make a new key, open a key file or paste a key. Passwards fills in the public key and the fingerprint. Ed25519, RSA and ECDSA keys work. If a key has a passphrase, Passwards asks for it when you add the key.</p>
+<h3 id="approve-a-request">Approve a request</h3>
+<p>When a program wants to use a key, a window shows which program and which key. Choose how long your answer counts, click <strong>Approve</strong> and use Touch ID.</p>
+<div class="table"><table><thead><tr><th scope="col">Choice</th><th scope="col">What happens</th></tr></thead><tbody><tr><td>Just this once</td><td>The next request asks again</td></tr><tr><td>In this terminal window</td><td>Other windows still ask</td></tr><tr><td>From the app that asked</td><td>All windows of this app can use the key</td></tr><tr><td>From any app</td><td>Every program on your Mac can use the key</td></tr></tbody></table></div>
+<p>Under <strong>Approval</strong> you choose which answer is suggested and how long an approval lasts. Each key is approved separately. Locking Passwards ends every approval.</p>
+<p>If the program that asks isn't in front, its request waits, and the menu bar icon shows a dot. Click the icon and choose the request, or go to that program. If the menu bar icon is off, Passwards asks at once.</p>
+<p class="callout">If you didn't start anything that needs a key, click <strong>Deny</strong>.</p>
+<h3 id="take-a-key-out">Take a key out</h3>
+<p>Open the arrow menu of the private key and choose <strong>Export Private Key…</strong>. Type a passphrase twice to protect the copy. Without one, anyone who gets the file can use the key. Passwards doesn't save this passphrase.</p>
+<h3 id="bookmarks">Bookmarks</h3>
+<p>Add an address such as <code>ssh://me@example.com</code> to an SSH Key item. The server then appears under <strong>Bookmarks</strong>. Click <strong>Connect</strong> to open it in Terminal. To take one out, choose <strong>Remove Bookmark</strong> in its menu.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#exporting-your-items" rel="prev"><span>Before this</span>Exporting Your Items</a>
+        <a href="#the-passwards-command" rel="next"><span>After this</span>The passwards Command</a>
+      </nav>
+    </article>
+
+    <article class="article" id="the-passwards-command" data-title="The passwards Command">
+      <p class="article-group">Developer Tools</p>
+      <h1>The passwards Command</h1>
+<p>With the <code>passwards</code> command you can read your items in Terminal and in scripts. Passwards must be open and unlocked. Each time a program reads an item, you approve it with Touch ID or your Mac password. Lists of vaults and items don't ask.</p>
+<h3 id="the-passwards-command--turn-it-on">Turn it on</h3>
+<ol><li value="1">Click <strong>Developer</strong> in the sidebar, then <strong>Command Line</strong>.</li><li value="2">Turn on the switch at the top.</li><li value="3">Copy the line under <strong>Set up the passwards command</strong> and use it as described there. Choose <strong>In Terminal and scripts</strong> if your scripts need the command too.</li></ol>
+<h3 id="examples">Examples</h3>
+<pre><code>passwards vault list
+passwards item list --vault Work --tag dev
+passwards item get GitHub --fields username,password
+passwards item get GitHub --otp
+passwards item get GitHub --format json
+passwards read &quot;op://Personal/GitHub/password&quot;
+passwards generate --length 24
+passwards help</code></pre>
+<p>If two items have the same name, add <code>--vault</code>, or use the item's ID from <code>passwards item list</code>.</p>
+<p>An address that starts with <code>op://</code> names one field: the vault, the item and the field. While the switch is on, you can copy it from a row's arrow menu with <strong>Copy Secret Reference</strong>.</p>
+<p>A one-time password field gives you the code of this moment. Add <code>?attribute=otp-secret</code> to the address to read the setup key. Add <code>?ssh-format=openssh</code> to read a private SSH key in OpenSSH format.</p>
+<h3 id="exit-codes">Exit codes</h3>
+<div class="table"><table><thead><tr><th scope="col">Code</th><th scope="col">Meaning</th></tr></thead><tbody><tr><td>0</td><td>It worked</td></tr><tr><td>1</td><td>Something went wrong</td></tr><tr><td>2</td><td>The command was typed wrong</td></tr><tr><td>3</td><td>Passwards isn't open, or the switch is off</td></tr><tr><td>4</td><td>Passwards is locked</td></tr><tr><td>5</td><td>Not found</td></tr><tr><td>6</td><td>More than one item fits</td></tr><tr><td>7</td><td>Not approved</td></tr></tbody></table></div>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#ssh-agent" rel="prev"><span>Before this</span>SSH Agent</a>
+        <a href="#developer-activity" rel="next"><span>After this</span>Developer Activity</a>
+      </nav>
+    </article>
+
+    <article class="article" id="developer-activity" data-title="Developer Activity">
+      <p class="article-group">Developer Tools</p>
+      <h1>Developer Activity</h1>
+<p>Click <strong>Developer</strong> in the sidebar, then <strong>Activity</strong>. You see which programs used your SSH keys or read your items, and what you answered. Passwords and keys are never in this list. It stays on this Mac.</p>
+<p><strong>Clear All</strong> empties the list. Turn off <strong>Record</strong> to stop it.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#the-passwards-command" rel="prev"><span>Before this</span>The passwards Command</a>
+        <a href="#settings" rel="next"><span>After this</span>Settings</a>
+      </nav>
+    </article>
+
+    <article class="article" id="settings" data-title="Settings">
+      <p class="article-group">Reference</p>
+      <h1>Settings</h1>
+<p>Press <code>⌘,</code> to open Settings. While Passwards is locked you can look around, but you can't change how it is protected.</p>
+<div class="table"><table><thead><tr><th scope="col">Page</th><th scope="col">What you find there</th></tr></thead><tbody><tr><td>Account</td><td>Sync, account password, Secret Key, Emergency Kit, recovery code, other devices, signing out</td></tr><tr><td>General</td><td>Menu bar icon, starting at login, your usual vault, item windows, clearing the clipboard</td></tr><tr><td>Appearance</td><td>Light or dark, size, what the sidebar shows</td></tr><tr><td>Security</td><td>Touch ID, when Passwards locks, showing passwords, recovery code</td></tr><tr><td>Privacy</td><td>Watchtower checks and website icons</td></tr><tr><td>Browser</td><td>Setting up and disconnecting browsers</td></tr><tr><td>Keyboard Shortcuts</td><td>Shortcuts you can change, and a list of the others</td></tr><tr><td>Developer</td><td>SSH agent, command line, activity</td></tr><tr><td>Advanced</td><td>iCloud sync, backups, debugging, resetting this Mac</td></tr><tr><td>About</td><td>The version you have</td></tr></tbody></table></div>
+<p>Two settings that are easy to miss:</p>
+<ul><li><strong>Show passwords while I hold down Option</strong>, on the Security page, shows hidden values for as long as you hold the Option key. It doesn't work while you type in a text field.</li><li><strong>Fill in my email address as the username of new logins</strong>, on the General page, saves you typing.</li></ul>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#developer-activity" rel="prev"><span>Before this</span>Developer Activity</a>
+        <a href="#questions-and-answers" rel="next"><span>After this</span>Questions and Answers</a>
+      </nav>
+    </article>
+
+    <article class="article" id="questions-and-answers" data-title="Questions and Answers">
+      <p class="article-group">Reference</p>
+      <h1>Questions and Answers</h1>
+<h3 id="does-passwards-work-without-the-internet">Does Passwards work without the internet?</h3>
+<p>Yes. Your vault is on your Mac. Sync, website icons and two Watchtower checks wait until you are online.</p>
+<h3 id="can-apple-or-the-makers-of-passwards-read-my-passwords">Can Apple or the makers of Passwards read my passwords?</h3>
+<p>No. They are encrypted before they leave your Mac, and only you have the keys.</p>
+<h3 id="why-does-passwards-ask-for-touch-id-each-time-my-browser-fills-in-a-password">Why does Passwards ask for Touch ID each time my browser fills in a password?</h3>
+<p>So that no other program can take a password without you.</p>
+<h3 id="why-was-a-password-i-copied-gone-when-i-tried-to-paste-it">Why was a password I copied gone when I tried to paste it?</h3>
+<p>Passwards clears copied passwords after a while, and when it locks. Copy it again, or choose a longer time in <strong>Settings &gt; General</strong>.</p>
+<h3 id="i-pressed-command-q-but-the-icon-is-still-there-why">I pressed Command-Q, but the icon is still there. Why?</h3>
+<p>Passwards keeps running for Quick Access and your browser. See <a href="#the-menu-bar-icon">The Menu Bar Icon</a>.</p>
+<h3 id="why-dont-i-see-all-my-items">Why don't I see all my items?</h3>
+<p>Maybe a collection is chosen. Press <code>⌘1</code> to see all vaults. Also look at the type menu above the list, and in <strong>Archive</strong> and <strong>Recently Deleted</strong>.</p>
+<h3 id="an-icon-is-missing-or-wrong-what-can-i-do">An icon is missing or wrong. What can I do?</h3>
+<p>Edit the item and click its icon to choose another one. Website icons can be turned on in <strong>Settings &gt; Privacy</strong>.</p>
+      <nav class="article-next" aria-label="More articles">
+        <a href="#settings" rel="prev"><span>Before this</span>Settings</a>
+        
+      </nav>
+    </article>
+  </main>
+</div>
+
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-top">
+      <div class="footer-brand"><img src="../assets/img/icon-180.png" alt="" width="40" height="40">Passwards</div>
+      <nav aria-label="Footer">
+        <a href="../">Home</a>
+        <a href="#how-your-data-is-protected">How your data is protected</a>
+        <a href="#keyboard-shortcuts">Keyboard shortcuts</a>
+        <a href="https://github.com/kodkode/Passwards" rel="noopener">Source on GitHub</a>
+      </nav>
+    </div>
+    <div class="footer-notes"><p>This is the same Help that the Mac app shows under Help in the menu bar.</p></div>
+  </div>
+</footer>
+<script type="application/json" id="help-index">[{"id":"welcome-to-passwards","title":"Welcome to Passwards","text":"Passwards keeps your passwords, cards, notes and other private information in one place on your Mac. Everything is encrypted, which means it is scrambled so that only you can read it. You remember one password: your account password. Passwards remembers the rest. Your first steps Create your account and save your Emergency Kit. Bring your passwords over from your old app or browser. Set up your browser, so Passwards can fill in your logins. Make a recovery code, in case you forget your account password. The Getting started card in the main window helps you with these steps too. Words you will see Word What it means Item One thing you save, such as a login, a card or a note Vault A named place that holds items, such as Personal or Work Account password The one password you type to open Passwards Secret Key A long code, made on your Mac, that protects your account together with your password Emergency Kit A page with your email address and Secret Key, to print and keep safe Recovery code A code that lets you set a new account password if you forget the old one"},{"id":"setting-up-your-account","title":"Setting Up Your Account","text":"When you open Passwards for the first time, click Create Your Account. Type your email address and choose an account password. It needs at least 10 characters. Four words that have nothing to do with each other make a good one. Click Save Emergency Kit… and keep the file somewhere safe. Then tick I’ve kept my Secret Key somewhere safe and click Open Passwards. If your Mac has Touch ID, Passwards offers to turn it on. Then you can unlock with your finger. Nobody can look up your account password for you. Write it on your printed Emergency Kit, or make a recovery code. The other choices on the first screen Sign In to an Existing Account: you already use Passwards on another device. See Adding Another Device. Restore from a Backup File…: you have an encrypted backup. Use a Recovery Code: you forgot your account password, but you have a recovery code."},{"id":"your-secret-key-and-emergency-kit","title":"Your Secret Key and Emergency Kit","text":"Your account has two keys: the account password that you remember, and the Secret Key that Passwards makes for you. A new device needs both. Someone who guesses your password still can't open your vault without the Secret Key. On your own Mac you don't type the Secret Key. Passwards keeps it in the Mac's Keychain. The Emergency Kit The Emergency Kit is one page with your email address and your Secret Key. It has an empty box for your account password. It also has a square code that another device can read, so you don't have to type the Secret Key. Your account password is never in the code. Print the page, write the password in the box by hand, and keep the paper somewhere safe, for example with your passport. See them again Open Settings > Account. Secret Key: click Show… and type your account password. Emergency Kit: click Open… and use Touch ID or your account password. You can then save it as a PDF or print it. Do this while Passwards works on at least one of your devices. If you lose every device and also the Secret Key, only a recovery code can help you."},{"id":"bringing-your-passwords-over","title":"Bringing Your Passwords Over","text":"You can move your passwords from another app or browser in a few minutes. Choose File > Import…. Pick the app or browser you use now. Passwards shows you how to save a file from it. Drop that file into the window, or click Choose File…. Pick where the items go: into a new vault or into one you have. Some files also let you keep the same vaults as before. Start the import. At the end you see how many items were added. Passwards has steps for 1Password, Apple Passwords or Safari, Google Chrome, Microsoft Edge, Brave, Firefox, Bitwarden, LastPass, Dashlane, and KeePass or KeePassXC. For any other app, save a CSV file there and choose Another app (CSV). A CSV file is a simple table. Passwards may ask you what each column holds. The window starts with the vault you have open, or else with your usual one. If something couldn't be added, you see a list with the reasons. If you stop before the end, nothing is added. Items you had already deleted in the other app go to Recently Deleted. Delete the file afterwards. It isn't encrypted, so anyone who opens it can read your passwords."},{"id":"adding-another-device","title":"Adding Another Device","text":"Your devices share one vault through iCloud. Use the same Apple Account on all of them, and leave iCloud sync on. On the device you use now Open Settings > Account. Beside Another Mac or iPhone, click Set Up…. After you show that it's you, your email address and Secret Key appear for one minute. Make sure nobody else can see your screen. On your iPhone Open Passwards and choose to sign in to an existing account. Tap Scan Code from Your Mac and point the camera at the code on your Mac. If you don't see the button, type the Secret Key. Type your account password. On the new Mac Open Passwards and click Sign In to an Existing Account. Passwards finds your account in iCloud. Type your account password. Type your Secret Key. You can also click Read from Emergency Kit… and choose the saved PDF, or a photo or scan of the page. The file is read on your Mac and isn't sent anywhere. If you forgot the password, use your recovery code on this screen instead. If you don't use iCloud, make an encrypted backup on the old Mac and restore it on the new one. The two Macs then don't stay the same."},{"id":"the-main-window","title":"The Main Window","text":"The window has three parts: the sidebar on the left, the list of items in the middle, and the item you chose on the right. At the top The arrows take you back and forward, as in a browser. The search field finds items in your vaults. New Item adds something new. The sidebar Your name at the top opens the account menu. It has your profile, your collections, the iCloud status, the password generator, Settings, this Help and Lock. All Items and Favorites show your items. Watchtower shows what to fix. Developer has tools for programmers. Below are your vaults and tags, then Archive and Recently Deleted. You can hide the parts you don't use. Choose View > Show in Sidebar, or open Settings > Appearance. There you can also show your item types in the sidebar, under Categories. The list Use the menu above the list to show only one type of item. The sort button changes the order. Recently Used and Frequently Used are counted on this Mac only. Double-click an item to open it in its own window. That window stays on top of others. You can turn this off in Settings > General. Click a vault's or tag's name in the sidebar to change what the list shows. Size Press ⌘+ or ⌘− to make everything larger or smaller, and ⌘0 to go back. View > Density > Compact fits more items on the screen. With the keyboard Use the left and right arrows to go between the sidebar, the list and the item. In each of them, ⌘C copies the item's main field and Delete archives the item. Up and down scroll the open item. Your profile Choose Profile… in the account menu to pick the identity and the payment card you use most. Click Show to open one. Your choice stays on this Mac."},{"id":"adding-and-editing-items","title":"Adding and Editing Items","text":"Add an item Click New Item, or press ⌘N. Pick a type. You can also type the name of a website, such as GitHub, and choose it from the list. The login then already has its name and address. These names come from a list inside Passwards. Nothing you type is sent anywhere. Fill in what you know and click Save. A new item goes into the vault you are looking at, or into your usual vault. You can choose another one at the top while you add the item. Change an item Click Edit, or press ⌘E. Click Save (⌘S) to keep your changes, or Cancel (esc) to leave. If you go somewhere else first, Passwards asks what to do with your changes. If Passwards locks while you are editing, your changes come back after you unlock. New files and a new icon picture must be chosen again. What you can do while editing Add more adds a field: text, an address, a date, a one-time password, a security question, a location, a file, a link to another item, or a new section. You can link other items only after the item was saved once. Click a field's name to change it. The minus button removes the field. Drag the three lines beside a field to move it. Click the icon to choose a symbol and a color, or a picture of your own. In a password field, click Create a New Password to open the generator. Add a tag gives the item a tag. A date can have a reminder. Each item has one reminder. Files can be up to 25 MB each. To keep a whole folder, compress it in Finder first. Where a login is offered In a login, click the sliders button beside a website to choose where your browser offers the login: Anywhere on this website: on every page of the site. This is the normal choice. Only on this exact host: only on this exact address, for example mail.example.com but not shop.example.com. Never on this website. Update Passwards on all your devices before you use this. Older versions remove your choice when they save the item."},{"id":"the-item-page","title":"The Item Page","text":"Click a row to copy its value. Click a website to open it. Point at a row and click its small arrow to see more. There you can show or hide a password, show the value in large letters, or see earlier passwords. Some rows have more there, such as sending an email, calling a number or seeing an address in Maps. The three-dot button at the top has everything else: add to Favorites, move, duplicate, archive and delete. The Item menu in the menu bar has the same commands. Click the account and vault at the top of an item to see where it is. There you can move it or show everything in that vault. Copied passwords A copied password or code is removed from the clipboard after 90 seconds, and always when Passwards locks. You can change the time in Settings > General. Show in Large Type This shows a value in big letters, each with a number below it. It helps when you type a password on another device or read it to someone. You can make the window larger. It closes when Passwards locks. Files Click a file to look at it, or choose Download… from its arrow menu. The copy made for looking is deleted when you close it. Wi-Fi code A Wireless Router item with a network name and password has Show Wi-Fi QR Code. Point a phone's camera at the code to join the network. Anyone who scans the code can read the password. To see the code at once, turn on Always show Wi-Fi QR codes in Settings > Security. Notes You can format notes with simple signs: You type You get # Heading A heading bold Bold text *italic* Italic text ~~crossed out~~ Crossed out text - one A list > quote A quote Web addresses that start with https become links. To see your notes exactly as you typed them, turn off Format notes with Markdown in Settings > General."},{"id":"types-of-items","title":"Types of Items","text":"Passwards has 22 types of items. Each one starts with the fields it usually needs, and you can add your own. Type For example Login A website or app with a username and password Password Only a password, for example for a computer Secure Note Private text Credit Card Number, expiry date and PIN Bank Account Account number and IBAN Identity Your name, address and phone numbers Passport, Driver License, Social Security Number Official papers and numbers Document A file, such as a scan or a contract Medical Record Visits and medication Membership, Reward Program, Outdoor License Member numbers and cards Email Account The settings of your mail server Wireless Router Your Wi-Fi name and password Software License A license key Crypto Wallet A recovery phrase and wallet address Server, Database, API Credential, SSH Key Sign-in details for programmers A Password item becomes a Login when you add a username."},{"id":"finding-items","title":"Finding Items","text":"Press ⌘F and start typing. Passwards looks at titles, usernames, websites, tags, notes and other fields that aren't hidden. It never searches inside passwords. Archived and deleted items aren't searched. In the item you open, the words you searched for are marked. Press Return to open the marked result, or ⌘ and Return to see all results as a list. Clear the search field to go back to where you were. An empty search field shows your recent searches. Clear Recents removes them. To search only the list you are looking at, press ⌥⌘F. Search more exactly Type one of these in the search field. You can add other words after it. Type this To find =favorite Your favorites =untagged Items without a tag =tag:Travel Items with this tag =location Items with a location =category:Login Items of this type =vault:Work Items in this vault \"my bank\" These exact words together If a name has a space in it, use quotes: =vault:\"My Family\"."},{"id":"vaults","title":"Vaults","text":"Vaults keep different things apart, for example Personal and Work. Your items are always in one vault each. New vault: click the plus sign beside Vaults in the sidebar. Change or delete: point at the vault, click the three dots, and choose Edit Vault… or Delete Vault…. Move an item: drag it onto a vault, or choose Item > Move…. Items can only link to items in the same vault. Links to items that stay behind are removed. Your usual vault: choose it in Settings > General, beside Save new items in. Automatic means the first vault. Deleting a vault deletes everything in it for good, on all your synced devices. You have to type the vault's name first. Your first vault can't be deleted."},{"id":"collections","title":"Collections","text":"A collection is a group of vaults with a name. Choose one to see only its items, for example only your work vaults. Create one: click your name at the top of the sidebar, then Create a Collection…. Give it a name and tick its vaults. Turn on Include future vaults if new vaults should be added by themselves. Switch: choose the collection in the same menu, or press ⌘2 to ⌘9. Press ⌘1 to see all vaults again. Change or delete: choose Manage Collections… in the same menu. Deleting a collection never deletes vaults or items. The chosen collection also limits search, tags, Watchtower and Quick Access. Your browser still finds the logins from every vault. Collections stay on this Mac."},{"id":"keeping-items-in-order","title":"Keeping Items in Order","text":"Favorites Drag an item onto Favorites in the sidebar, or choose Item > Add to Favorites. Tags Tags are labels you make up yourself. One item can have many. Add them while you edit an item. Use a slash to put one tag inside another, for example Travel/Japan. In the sidebar, point at a tag and click the three dots to rename or delete it. This changes the tag on every item that has it. The items themselves stay. Archive Archive an item to keep it but not see it every day. It leaves your lists, search and browser suggestions. You find it under Archive in the sidebar. Unarchive brings it back. Several items at once Hold ⌘ and click to choose several items, or press ⌘A for all of them. Then move, duplicate, archive or delete them together. You can also drag them onto a vault, a tag, Favorites, Archive or Recently Deleted. Most changes show a short message with Undo."},{"id":"deleted-items-and-earlier-versions","title":"Deleted Items and Earlier Versions","text":"Get back a deleted item Deleted items stay in Recently Deleted in the sidebar for 30 days. Open the item and click Restore. After 30 days it is deleted for good, on all your synced devices. To delete it sooner, click Delete Permanently…. This can't be undone. If another device has a change to the item that wasn't synced yet, the item comes back, so that the change isn't lost. You can then delete it again. Get back an earlier version Every time you save a change, Passwards keeps the version before it. Open the item and click Last edited at the bottom. Click View item history. Choose a date to see the item as it was. Click Restore This Version. Your present version isn't lost. It joins the history. To see only old passwords, click View password history. Item history stays on the Mac where you made the change. It doesn't sync."},{"id":"quick-access","title":"Quick Access","text":"Quick Access is a small search window that you can open from any app. Press ⌥⌘\\ on macOS 27, or ⇧⌘Space on earlier versions. If you already had another shortcut, it stays the same. You can choose your own in Settings > Keyboard Shortcuts. Before you type, you see items that fit the app you are using, and items you use often. Type to find others. Press To Return Open the website and fill in the login, or show the item ⌘C Copy the username ⇧⌘C Copy the password ⌥⌘C Copy the one-time password ⇧⌘O Show the item in Passwards Right Arrow See everything you can do with the item ⌘1 Search all vaults ⌘2 to ⌘9 Search one collection esc Go one step back, and then close Quick Access copies for you, but it doesn't type into other apps. Paste with ⌘V. You can drag the window to another place, and it stays there. If Passwards is locked, unlock it right there."},{"id":"the-menu-bar-icon","title":"The Menu Bar Icon","text":"The Passwards icon at the top right of your screen shows if Passwards is locked. Click it for a short menu. In Settings > General you can choose that a click opens Quick Access instead. A right-click always opens the menu. While the icon is on, Passwards keeps running after you press ⌘Q or close the window. That way Quick Access and your browser keep working. To stop Passwards completely, choose Quit Passwards from the icon's menu, or press ⌥⌘Q. To start Passwards when you log in to your Mac, turn on Start Passwards when I log in in Settings > General. Then only the icon appears."},{"id":"keyboard-shortcuts","title":"Keyboard Shortcuts","text":"Press ⌘/ to see all shortcuts in the app. Press To ⌘N Add an item ⌘E Edit the item ⌘S Save ⌘F Search ⌥⌘F Search in this list ⌘C Copy the username, or the main field of other items ⇧⌘C Copy the password ⌥⌘C Copy the one-time password ⌘R Show or hide passwords ⇧⌘F Open the website and fill in the login ⌘O Open the item in its own window ⌘D Duplicate the item ⌘⌫ Delete the item ⌘1 Show all vaults ⌘2 to ⌘9 Show a collection ⌘[ and ⌘] Go back and forward ⇧⌘D Hide or show the sidebar ⌘, Open Settings ⇧⌘L Lock Passwards In Settings > Keyboard Shortcuts you can change the ones for Quick Access and Lock. You can also choose one for Show Passwards, which works in any app."},{"id":"the-password-generator","title":"The Password Generator","text":"The generator makes passwords that are hard to guess. Open it in a password field with Create a New Password, or with File > Password Generator…. Type What you get Smart Password A strong password that nearly every website accepts Random Password 8 to 100 characters, with or without numbers and symbols Memorable Password 3 to 15 words, easier to read and type PIN 3 to 12 digits. PINs that many people use are left out Click the round arrow for a new one. Then click Use to put it in your item, or Copy. Recently used shows the last 20 passwords you used or copied here. This helps if you closed a page too early. The list is encrypted and stays on this Mac. Clear empties it. How strong is it? Passwards rates passwords as Terrible, Weak, Fair, Good or Fantastic. Long passwords are stronger than short ones with many symbols."},{"id":"one-time-passwords","title":"One-Time Passwords","text":"Many websites can ask for a second code when you sign in. The code changes every 30 seconds or so. Then a stolen password alone isn't enough. Websites call this two-factor authentication, 2FA or an authenticator app. Passwards can make these codes for you. On the website, turn on two-factor authentication and choose an authenticator app. The website shows a QR code and often a setup key. In Passwards, edit the login and go to the one-time password field. Paste the setup key. Or take a screenshot of the QR code, click the QR button, and choose the picture from a file or the clipboard. Check that the field says it works, and click Save. Type the code from Passwards on the website to finish. The code is then on the item page. Click it to copy it. For Steam, paste a key that starts with steam://. The codes then have five letters and digits, as Steam needs them. Save the backup codes the website gives you too. You can keep them in the notes of the same item."},{"id":"watchtower","title":"Watchtower","text":"Watchtower checks your items and shows what to fix first. Click Watchtower in the sidebar. Your score goes from 0 to 1000. It goes up when you replace weak passwords and passwords you use more than once. Overall password strength shows how many of your passwords are strong or weak. Click a color to see those items. What it finds Card What it means Compromised Websites Data was stolen from the website after you last changed your password there Vulnerable Passwords The password is in a list of stolen passwords Reused Passwords You use the same password in several items Weak Passwords The password is easy to guess Unsecured Websites The saved address starts with http, which isn't safe Two-Factor Authentication The website offers one-time passwords, but your item has none Expiring Items A card, passport or similar item has expired or will soon Duplicate Items Exact copies in the same vault Click a card to see its items. An item with a problem also shows a message with a button that helps, such as Change Password or Use HTTPS. For duplicates, Remove Extra Copies… keeps one of each and moves the others to Recently Deleted. Messages you don't need Ignore: you don't see this message for this item again. To bring it back, click the ignored alerts at the bottom of the Watchtower page, then Restore. Hide Until Tomorrow: the message on the item comes back the next day. You can turn off each check in Settings > Privacy. What is sent over the internet Your passwords never leave your Mac, and nobody learns which websites you use. Two checks use lists from Have I Been Pwned, a well-known website about stolen data: For stolen passwords, Passwards sends the first 5 characters of a scrambled form of each password. It compares the answer on your Mac. For websites, Passwards downloads the whole list and compares it on your Mac. If you are offline, Watchtower tells you which checks it couldn't finish. Click Try Again later."},{"id":"setting-up-your-browser","title":"Setting Up Your Browser","text":"With the Passwards extension, your browser can fill in and save your logins. It works in Google Chrome (also Beta, Dev and Canary), Brave, Microsoft Edge, Arc, Vivaldi, Chromium and Safari. Chrome, Brave, Edge, Arc, Vivaldi and Chromium Open Settings > Browser in Passwards. Click Install… beside your browser. In the browser, open the page chrome://extensions. Turn on Developer mode, click Load unpacked, and choose the BrowserExtension folder from the Passwards project. Click the Passwards button in the browser's toolbar and connect. Passwards and the browser both show a 6-digit code. If the two codes are the same, click Connect in Passwards. If not, click Cancel. Safari You need Safari 18.4 or later. Open Safari's settings, choose Extensions and turn on Passwards. Then do steps 3 and 4 above. See or stop a connection Settings > Browser shows which browsers are connected. Disconnect… stops one at once. Disconnect any browser you don't know. If a browser stopped working after you moved the app, click Repair…."},{"id":"filling-and-saving-logins","title":"Filling and Saving Logins","text":"Passwards must be open and unlocked. Fill in a login Click the username or password field on the website. A small blue lock appears in it, with your logins for this site. Choose one with the mouse, or with the arrow keys and Return. Approve with Touch ID or your Mac password. Passwards asks every time before a password leaves the app. Some pages ask for the username first. Passwards fills it in without asking. Choose the login again when the page asks for the password. You can also press ⇧⌘. to fill in the page. If you have several logins for it, the list opens instead. Fill in a one-time password Click the field for the code and choose the login. This also needs your approval. To have the code copied each time a login is filled, turn on Copy the one-time password after filling in Settings > Browser. You can then paste it on the next page. Make a new password On a sign-up page, click the password field and choose Use a strong password. Suggest another gives you a different one. Save a login After you sign in with a new or changed password, a card appears at the top right of the page. New login makes a new item. Check the title, username and vault, then click Save. Update existing changes the password of a login you have. The old password stays in its history. Not now saves nothing. The toolbar button Click the Passwards button in the toolbar, or press ⇧⌘X. You see all your logins, with the ones for this page first. You can fill, copy, make a password, add a favorite, or open a login in the app. Open and Fill opens the website in a new tab and fills in the login after you approve it. Start from Passwards In Passwards or in Quick Access, choose Open and Fill. The website opens in your browser and Passwards fills in the login. It doesn't ask for Touch ID, because you started it yourself. Turn it off for one website Choose Hide on this site in the list. To turn it on again, go to the site, open the toolbar button, click the Passwards icon at its top left, and choose to show it again. Then reload the page. Hidden Websites in the same menu lists all of them. If nothing appears Check that Passwards is open and unlocked. Reload the page. Check that you didn't hide Passwards on this site. Check the website address in your item. Passwards fills in a login only on the website it was saved for. If the saved address starts with https, it isn't filled in on an http page. Some sign-in forms are inside a separate frame on the page. Passwards can't fill those. Copy the password instead."},{"id":"how-your-data-is-protected","title":"How Your Data Is Protected","text":"Your vault is encrypted on your Mac before it is saved or sent to iCloud. The key is made from two things: your account password and your Secret Key. Your account password is never saved anywhere. Your Secret Key stays in your Mac's Keychain. If you make a recovery code, a locked copy of the Secret Key is also in iCloud, and only the code opens it. iCloud gets your items only in encrypted form. Apple can't read them, and neither can we. When Passwards locks, it forgets the key. Your items can't be read until you unlock again. What isn't encrypted: your email address, how many items you have, and when they were changed. What Passwards sends to the internet Your encrypted vault, to your own iCloud. You can turn this off. The two Watchtower checks described in Watchtower. Website icons. Each icon comes from the website itself. You can turn this off in Settings > Privacy. What you should do Choose an account password that you use nowhere else. Never give your account password, Secret Key or recovery code to anyone, not even to someone who says they are from support. Keep your Mac and your apps up to date. Passwards can't protect you from harmful programs that already control your Mac."},{"id":"locking-and-unlocking","title":"Locking and Unlocking","text":"Lock Press ⇧⌘L, or choose Lock in the account menu. Passwards also locks by itself, for example when you haven't used your Mac for 10 minutes, when it sleeps, or when you lock the screen. Locking also removes passwords you copied from the clipboard. Choose when it locks Open Settings > Security. Click Choose Preset… for a quick choice: Convenient locks rarely. For a Mac only you use. Balanced locks when you step away. Right for most people. Strict locks after a minute and asks for the password often. For shared places. You can still change each setting afterwards. Touch ID Turn on Unlock with Touch ID in Settings > Security. Touch ID works only on this Mac. Turn it on again on each new Mac. Now and then Passwards asks for your account password, even with Touch ID on. This helps you remember it. Usually it's every 3 days. You can change this beside Ask for the account password every. The line under the password field says why Passwards locked, or why Touch ID doesn't work right now. Messages after unlocking Touch ID is off: read the message. If it says that the fingerprints on your Mac have changed and that wasn't you, check who can use your Mac. Otherwise Passwards just couldn't set it up again. You can turn it on in Settings > Security. Security settings were put back: another program changed your security settings. Passwards changed them back. To change them yourself, unlock first and use Settings."},{"id":"icloud-sync","title":"iCloud Sync","text":"Passwards keeps your vault the same on all your devices that use the same Apple Account. It uses your own iCloud. There is no Passwards server. Your vaults, items, files and account details sync. Your Secret Key, collections, item history and settings don't. Is it working? Click your name at the top of the sidebar to see the iCloud status. To sync at once, open Settings > Account and click Sync Now. If iCloud has a problem and some changes are still waiting, Offline Items appears in the sidebar. You can keep working. The changes are sent later. If it doesn't work Check your internet connection. In System Settings, check that you are signed in to iCloud, with the same Apple Account as on your other devices. Off: iCloud has a different Passwards account means that a second Passwards account was made with the same Apple Account. Passwards then stops syncing, so nothing is mixed up. See below. Replace another account in iCloud Do this if you no longer need the other account, for example because you forgot its password. Save an encrypted backup of the vault on this Mac. Open Settings > Account. Beside the iCloud status, click Replace…. Show that it's you, check which account will be deleted (both can have the same email address, so look at the number of items and the last change), and type REPLACE. Click Replace Account. Passwards deletes the other account and all its items from iCloud, and then uploads the vault on this Mac. This can't be undone. Items of the other account that are only in iCloud are lost. Other devices that still use the old account stop syncing. On a Mac, sign out there. On an iPhone, delete the app and install it again. Then sign in with the account of this Mac. Turn it off Open Settings > Advanced and turn off Sync with iCloud. Your vault stays on this Mac. Make a backup now and then."},{"id":"recovery-codes","title":"Recovery Codes","text":"A recovery code lets you set a new account password if you forget the old one. It's a long code that starts with RC. Make one Open Settings > Security and click Set Up Recovery Code…. Type your account password. Write the code on paper. Type it back, to be sure that you copied it right. Then click Turn On. The code counts only after the last step. Keep the paper somewhere safe, away from your Mac. Someone who has the code and can get into your iCloud, or has one of your backups, can open your vault. Guard it like your passport. Later Click Manage Recovery Code… in the same place to see the code, replace it or turn it off. The code keeps working when you change your account password. If you replace it, the old code no longer opens your account. It still opens backup files that were allowed to use it."},{"id":"if-you-forget-your-password","title":"If You Forget Your Password","text":"You have a recovery code On the lock screen, click Forgot password?, type the code and choose a new account password. Your items and your Secret Key stay the same. You don't have a code, but Touch ID still works Unlock with Touch ID right away, before Passwards asks for the password again. Then open your items and copy what you need to a safe place. You can't set a new password or make a recovery code without the old password. You have neither Try again calmly. Check Caps Lock and your keyboard language, and look at your printed Emergency Kit. If nothing helps, nobody can open the vault, and we can't either. You can start over. You lost your Secret Key If Passwards still works on one of your devices, open Settings > Account there and look it up. If not, use your recovery code."},{"id":"if-your-vault-cant-be-opened","title":"If Your Vault Can't Be Opened","text":"You may see the message Your vault couldn’t be opened. Your vault is still on your Mac. Do these in order: Click Try Again. Often the disk is full or a second copy of Passwards is open. Restart your Mac and try again. If you have a backup file, click Restore from Backup…. If that button is gray, click Erase and Start Over… first, then Restore from a Backup File… on the next screen. Some items couldn't be read If one item is damaged, Passwards shows all the others and tells you above the list how many it couldn't read. Nothing is deleted. A backup may still have the item. Start again Erase and Start Over… deletes everything Passwards has on this Mac. Use it only if you have a backup, or your account is in iCloud and you know your password and Secret Key."},{"id":"changing-your-password-or-leaving","title":"Changing Your Password or Leaving","text":"Change your account password Open Settings > Account and click Change… beside Account password. Use the new password on all your devices. If the old one is written on your Emergency Kit, cross it out. Backups you made before still open with the old password. Sign out on this Mac Open Settings > Account and click Sign Out…. This removes your vault and Secret Key from this Mac only. What is in iCloud stays. To come back you need your account password and your Secret Key. Passwards warns you if something isn't in iCloud yet. Start over Open Settings > Advanced and click Reset Passwards on This Mac…. This deletes everything Passwards has on this Mac. It also works when Passwards is locked. What is in iCloud stays."},{"id":"encrypted-backups","title":"Encrypted Backups","text":"A backup is one encrypted file with all your vaults, items and files. It helps if you lose your Mac or if iCloud can't help. Save a backup Choose File > Save Encrypted Backup…. Keep the file on another disk or in another place. If you have a recovery code, you can also allow it to open the backup. The code then always opens this file, even if you replace the code later. If an attached file isn't on this Mac, it can't go into the backup. Passwards then tells you which items it belongs to. Restore a backup Open Settings > Advanced and click Restore from Backup…. On a new Mac, click Restore from a Backup File… on the first screen. Choose the file. Its name ends in .pwbackup. Type the account password you had when you made the backup, and your Secret Key. Or use your recovery code and choose a new password. Restoring turns Touch ID off. Passwards offers to turn it on again. Restoring replaces everything in Passwards on this Mac. Items that are neither in the backup nor in iCloud are lost."},{"id":"exporting-your-items","title":"Exporting Your Items","text":"Use an export to move to another app. To keep a safe copy, make an encrypted backup instead. Choose File > Export…, type your account password, and choose all vaults or one of them. Format What it holds 1PUX Everything, with files. Best for another Mac or for 1Password CSV Only logins and passwords. Most apps can read it JSON Every item with all fields, but no files Archived items are included. Items in Recently Deleted are not. An exported file isn't encrypted. Anyone who opens it can read your passwords. Don't send it by email, and delete it when you are done. If Passwards warns you about it, don't open the CSV file in Numbers or Excel. Those apps could treat a password as a formula."},{"id":"ssh-agent","title":"SSH Agent","text":"SSH keys let programmers sign in to servers and to services such as GitHub. Passwards can keep these keys in your vault. The ssh and git commands then use them, and you need no key files on your disk. A private key never leaves Passwards this way. Turn it on Click Developer in the sidebar, then SSH Agent. Turn on the switch at the top. Open Set Up and follow the steps. For ssh and Git you copy some lines into the file ~/.ssh/config. For Every tool in Terminal you add one line to ~/.zshrc. Open Keys, copy your public key and add it where you sign in, such as GitHub or your server. The keys work only while Passwards is open and unlocked. Add a key Click New SSH Key. In the item, choose Add Private Key to make a new key, open a key file or paste a key. Passwards fills in the public key and the fingerprint. Ed25519, RSA and ECDSA keys work. If a key has a passphrase, Passwards asks for it when you add the key. Approve a request When a program wants to use a key, a window shows which program and which key. Choose how long your answer counts, click Approve and use Touch ID. Choice What happens Just this once The next request asks again In this terminal window Other windows still ask From the app that asked All windows of this app can use the key From any app Every program on your Mac can use the key Under Approval you choose which answer is suggested and how long an approval lasts. Each key is approved separately. Locking Passwards ends every approval. If the program that asks isn't in front, its request waits, and the menu bar icon shows a dot. Click the icon and choose the request, or go to that program. If the menu bar icon is off, Passwards asks at once. If you didn't start anything that needs a key, click Deny. Take a key out Open the arrow menu of the private key and choose Export Private Key…. Type a passphrase twice to protect the copy. Without one, anyone who gets the file can use the key. Passwards doesn't save this passphrase. Bookmarks Add an address such as ssh://me@example.com to an SSH Key item. The server then appears under Bookmarks. Click Connect to open it in Terminal. To take one out, choose Remove Bookmark in its menu."},{"id":"the-passwards-command","title":"The passwards Command","text":"With the passwards command you can read your items in Terminal and in scripts. Passwards must be open and unlocked. Each time a program reads an item, you approve it with Touch ID or your Mac password. Lists of vaults and items don't ask. Turn it on Click Developer in the sidebar, then Command Line. Turn on the switch at the top. Copy the line under Set up the passwards command and use it as described there. Choose In Terminal and scripts if your scripts need the command too. Examples passwards vault list\npasswards item list --vault Work --tag dev\npasswards item get GitHub --fields username,password\npasswards item get GitHub --otp\npasswards item get GitHub --format json\npasswards read \"op://Personal/GitHub/password\"\npasswards generate --length 24\npasswards help If two items have the same name, add --vault, or use the item's ID from passwards item list. An address that starts with op:// names one field: the vault, the item and the field. While the switch is on, you can copy it from a row's arrow menu with Copy Secret Reference. A one-time password field gives you the code of this moment. Add ?attribute=otp-secret to the address to read the setup key. Add ?ssh-format=openssh to read a private SSH key in OpenSSH format. Exit codes Code Meaning 0 It worked 1 Something went wrong 2 The command was typed wrong 3 Passwards isn't open, or the switch is off 4 Passwards is locked 5 Not found 6 More than one item fits 7 Not approved"},{"id":"developer-activity","title":"Developer Activity","text":"Click Developer in the sidebar, then Activity. You see which programs used your SSH keys or read your items, and what you answered. Passwords and keys are never in this list. It stays on this Mac. Clear All empties the list. Turn off Record to stop it."},{"id":"settings","title":"Settings","text":"Press ⌘, to open Settings. While Passwards is locked you can look around, but you can't change how it is protected. Page What you find there Account Sync, account password, Secret Key, Emergency Kit, recovery code, other devices, signing out General Menu bar icon, starting at login, your usual vault, item windows, clearing the clipboard Appearance Light or dark, size, what the sidebar shows Security Touch ID, when Passwards locks, showing passwords, recovery code Privacy Watchtower checks and website icons Browser Setting up and disconnecting browsers Keyboard Shortcuts Shortcuts you can change, and a list of the others Developer SSH agent, command line, activity Advanced iCloud sync, backups, debugging, resetting this Mac About The version you have Two settings that are easy to miss: Show passwords while I hold down Option, on the Security page, shows hidden values for as long as you hold the Option key. It doesn't work while you type in a text field. Fill in my email address as the username of new logins, on the General page, saves you typing."},{"id":"questions-and-answers","title":"Questions and Answers","text":"Does Passwards work without the internet? Yes. Your vault is on your Mac. Sync, website icons and two Watchtower checks wait until you are online. Can Apple or the makers of Passwards read my passwords? No. They are encrypted before they leave your Mac, and only you have the keys. Why does Passwards ask for Touch ID each time my browser fills in a password? So that no other program can take a password without you. Why was a password I copied gone when I tried to paste it? Passwards clears copied passwords after a while, and when it locks. Copy it again, or choose a longer time in Settings > General. I pressed Command-Q, but the icon is still there. Why? Passwards keeps running for Quick Access and your browser. See The Menu Bar Icon. Why don't I see all my items? Maybe a collection is chosen. Press ⌘1 to see all vaults. Also look at the type menu above the list, and in Archive and Recently Deleted. An icon is missing or wrong. What can I do? Edit the item and click its icon to choose another one. Website icons can be turned on in Settings > Privacy."}]</script>
+</body>
+</html>

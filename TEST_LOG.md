@@ -180,6 +180,7 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-25 | after 16:26 IST | sync between Mac and iPhone, timed by the owner | ✅ about 2 seconds | With the push entitlement fixed. |
 | 2026-12-25 | 16:34 IST | `swift test`, 49 extension tests, Mac and iOS builds, native host with the app closed, real browser test | ✅ 413 + 139, all others passed | Merge of `main`: its July fix (a page never opens the app by itself) carried into the new extension code. |
 | 2026-12-25 | 16:37 IST | Mac Release build of `main`, installed | ✅ | Signed, no test switches, opens and unlocks, sync starts. |
+| 2026-12-25 | 20:20–20:35 IST | `scripts/build-test-app.sh` (Mac Debug), iOS simulator Debug build (`-target PasswardsiOS`) | ✅ both BUILD SUCCEEDED | For website screenshots only, no code change: test app with made-up logins, simulator with `-uiPreview`. Build output kept outside the repo. |
 
 <!--
 To add a row, copy the line below and fill it in:
