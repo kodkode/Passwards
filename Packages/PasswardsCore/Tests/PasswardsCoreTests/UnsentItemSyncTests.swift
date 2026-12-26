@@ -418,4 +418,124 @@ struct UnsentItemSyncTests {
         try await expectSettled(s, items: what == "item" ? [s.item.id, s.other.id] : [],
                                 vaults: what == "item" ? [s.home.id, s.travel.id] : [s.home.id])
     }
+
+    // MARK: Files
+
+    @Test("Nothing goes into a vault whose deletion waits, files included")
+    func fileOfWaitingVault() async throws {
+        let s = try await setup()
+        let new = try await moveAndDelete(s)
+        try await s.here.pull()
+        let (added, file) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+        #expect(await s.here.engine.buildRecord(recordName: "item-\(added.id)") == nil)
+        #expect(await s.here.engine.buildRecord(recordName: "attach-\(file)") == nil)
+        let uploads = s.zone.uploads.count
+        for _ in 0..<3 { try await s.here.push() }
+        #expect(s.zone.uploads.count == uploads)
+        try await s.deleter.push()
+        try await expectSettled(s, items: [s.item.id, added.id], vaults: [s.home.id, s.travel.id, new.id])
+        #expect(s.zone.records["attach-\(file)"] != nil)
+    }
+
+    @Test("An item stays for a file iCloud didn't have when the deletion began to wait", arguments: [false, true], [false, true])
+    func onlyFileUnsent(pushWhileWaiting: Bool, restart: Bool) async throws {
+        let s = try await setup()
+        let (added, file) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+        try await s.here.push(except: ["attach-\(file)"])
+        try await s.here.pull()
+        let new = try await moveAndDelete(s)
+        try await s.here.pull()
+        #expect(try await s.here.env.row(added.id) != nil)
+        if pushWhileWaiting { try await s.here.push() }
+        if restart { try await s.here.relaunch() }
+        try await s.deleter.push()
+        try await s.here.pull()
+        #expect(try await s.here.env.row(added.id) != nil)
+        #expect(s.here.env.hasFile(file))
+        try await s.here.push()
+        #expect(s.zone.itemNames.contains("item-\(added.id)"))
+        #expect(s.zone.records["attach-\(file)"] != nil)
+        try await expectSettled(s, items: [s.item.id, added.id], vaults: [s.home.id, s.travel.id, new.id])
+    }
+
+    @Test("A file sent before the deletion was fetched keeps its item", arguments: [false, true], [false, true])
+    func fileSentBeforeFetch(deleterKnowsItem: Bool, answerLost: Bool) async throws {
+        let s = try await setup()
+        let (added, file) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+        try await s.here.push(except: ["attach-\(file)"])
+        try await s.here.pull()
+        if deleterKnowsItem { try await s.deleter.pull() }
+        try await deleteTravel(s)
+        s.here.losesAnswers = answerLost
+        try await s.here.push()
+        s.here.losesAnswers = false
+        try await s.here.relaunch()
+        try await s.here.push()
+        try await s.here.pull(batch: 1)
+        #expect(try await s.here.env.row(added.id) != nil)
+        try await expectSettled(s, items: [added.id], vaults: [s.home.id, s.travel.id])
+        #expect(try await s.deleter.env.attachments.decrypt(attachmentID: file) == Data("ticket".utf8))
+    }
+
+    /// What was sent before the vault's deletion was fetched, while the vault is locked.
+    enum Sent: CaseIterable { case nothing, itemOnly, fileOnly, both }
+
+    @Test("Interrupted upload, restarts and a late new vault, while locked", arguments: Sent.allCases, [false, true])
+    func combined(sent: Sent, answerLost: Bool) async throws {
+        for restarts in [Set<Int>(), [1], [2], [1, 2, 3]] {
+            let s = try await setup()
+            let (added, file) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+            let itemName = "item-\(added.id)", fileName = "attach-\(file)"
+            let new = try await moveAndDelete(s)
+            let masterKey = try #require(await s.here.env.keyStore.masterKey)
+            await s.here.env.keyStore.lock()
+
+            s.here.losesAnswers = answerLost
+            switch sent {
+            case .nothing: break
+            case .itemOnly: try await s.here.push(except: [fileName])
+            case .fileOnly: try await s.here.push(except: [itemName])
+            case .both: try await s.here.push()
+            }
+            s.here.losesAnswers = false
+            if answerLost || restarts.contains(1) { try await s.here.relaunch() }
+            try await s.here.pull(batch: 1)
+            if restarts.contains(2) { try await s.here.relaunch() }
+            for _ in 0..<2 { try await s.here.push() } // while the deletion waits
+            #expect(try await s.here.env.row(added.id) != nil)
+            try await s.deleter.push()
+            try await s.here.pull()
+            if restarts.contains(3) { try await s.here.relaunch() }
+            try await s.here.push()
+
+            await s.here.env.keyStore.setMasterKey(masterKey)
+            try await expectSettled(s, items: [s.item.id, added.id], vaults: [s.home.id, s.travel.id, new.id])
+            #expect(try await s.deleter.env.attachments.decrypt(attachmentID: file) == Data("ticket".utf8))
+            for name in [itemName, fileName] { #expect(s.zone.uploads.filter { $0 == name }.count == 1, "\(name) sent again") }
+
+            // Deleted again, now that everyone has seen everything: that is meant.
+            try await deleteTravel(s)
+            try await s.here.pull(batch: 1)
+            try await expectSettled(s, items: [s.item.id], vaults: [s.home.id, new.id])
+            #expect(!s.here.env.hasFile(file))
+        }
+    }
+
+    @Test("A third device brings the vault back while its deletion waits here")
+    func backAgain() async throws {
+        let s = try await setup()
+        let third = try await s.deleter.another()
+        try await third.edit(s.other.id, notes: "written there")
+        let new = try await moveAndDelete(s)
+        try await s.here.pull()
+        let (added, file) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+        try await s.here.push()
+        #expect(s.zone.records["attach-\(file)"] == nil)
+        try await s.deleter.push()
+        try await third.pull()
+        try await third.push()
+        try await s.here.pull()
+        try await expectSettled(s, items: [s.item.id, s.other.id, added.id], vaults: [s.home.id, s.travel.id, new.id])
+        #expect(s.zone.records["attach-\(file)"] != nil)
+    }
 }

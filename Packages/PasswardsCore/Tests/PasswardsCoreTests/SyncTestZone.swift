@@ -132,10 +132,8 @@ final class SyncTestDevice {
                 guard let record = await engine.buildRecord(recordName: name) else { continue }
                 let server = zone.records[name], etag = record.parent?.recordID
                 if let server, server.parent?.recordID != etag {
-                    if name.hasPrefix("attach-") { // see `handleSaveFailure`
-                        await engine.applyRemoteRecord(server)
-                    } else {
-                        await engine.resolveConflict(with: server)
+                    await engine.resolveConflict(with: server)
+                    if !name.hasPrefix("attach-") { // the same file, see `handleSaveFailure`
                         // Whether the engine wants to send its version on top of the server's.
                         if try await isPending(name), await engine.buildRecord(recordName: name)?.parent == server.parent { isDone = false }
                     }
