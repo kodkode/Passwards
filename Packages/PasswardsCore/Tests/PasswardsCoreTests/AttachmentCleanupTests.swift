@@ -8,7 +8,8 @@ import Testing
 /// Test helpers shared by the suites about deleting and changing items.
 extension TestEnvironment {
     var attachments: AttachmentStore { get throws { try AttachmentStore(database: database, keyStore: keyStore) } }
-    var engine: SyncEngine { SyncEngine(database: database, containerIdentifier: "iCloud.test") }
+    /// Can't reach CloudKit: whatever it would fetch counts as not fetched.
+    var engine: SyncEngine { SyncEngine(database: database, containerIdentifier: "iCloud.test", fetchAccount: { nil }) }
 
     func tombstones() async throws -> Set<String> {
         try await database.writer.read { try Set(String.fetchAll($0, sql: "SELECT recordName FROM tombstone")) }

@@ -31,7 +31,9 @@ public actor SyncEngine {
     let containerIdentifier: String
     var engine: CKSyncEngine?
     private let fetchAccount: AccountFetcher
-    private let fetchRecords: RecordFetcher
+    let fetchRecords: RecordFetcher
+    /// What CloudKit changes with every version of a record. Tests can't set it.
+    let versionTag: @Sendable (CKRecord) -> String?
     let cloud: any ReplacementCloud
     /// Set by `stop()`, so a `start()` suspended on the network can't create an
     /// engine after its owner has let go of it.
@@ -51,7 +53,7 @@ public actor SyncEngine {
     /// Retried after each fetch and at each sync.
     private(set) var failedRecords: [CKRecord] = []
     private(set) var failedDeletions: Set<CKRecord.ID> = []
-    private var hasFailures: Bool { !failedRecords.isEmpty || !failedDeletions.isEmpty }
+    var hasFailures: Bool { !failedRecords.isEmpty || !failedDeletions.isEmpty }
     /// Deletions on another device that are applied when the fetch is complete. Vaults: an
     /// item moved out of one may still be on its way, and would be deleted with it. Items
     /// with an unconfirmed file: only the file's own deletion shows that it was seen.
@@ -66,9 +68,13 @@ public actor SyncEngine {
     /// The last reason a change couldn't be uploaded, until everything pending is
     /// queued again.
     private var uploadProblem: String?
-    /// Whether a complete fetch has been stored since the start. Until then a purge isn't
-    /// sent: the item may have been restored on another device, see `cancelPurge`.
-    private var hasFetched = false
+    /// The deletions made here that a complete fetch has been compared with, and when.
+    /// Only these are sent, see `SyncEngine+Deletions`.
+    var checkedDeletions: (names: Set<String>, at: ContinuousClock.Instant)?
+    var deletionCheck: Task<Void, Never>?
+    var deletionCheckDelay = SyncEngine.firstCheckDelay
+    private var isFetching = false
+    private(set) var fetchFailed = false
 
     var zoneID: CKRecordZone.ID { CKRecordZone.ID(zoneName: Self.zoneName) }
 
@@ -91,12 +97,14 @@ public actor SyncEngine {
 
     init(
         database: AppDatabase, containerIdentifier: String, fetchAccount: @escaping AccountFetcher,
-        fetchRecords: @escaping RecordFetcher = { _ in [:] }, cloud: (any ReplacementCloud)? = nil
+        fetchRecords: @escaping RecordFetcher = { _ in [:] },
+        versionTag: @escaping @Sendable (CKRecord) -> String? = { $0.recordChangeTag }, cloud: (any ReplacementCloud)? = nil
     ) {
         self.database = database
         self.containerIdentifier = containerIdentifier
         self.fetchAccount = fetchAccount
         self.fetchRecords = fetchRecords
+        self.versionTag = versionTag
         self.cloud = cloud ?? LiveReplacementCloud(
             containerIdentifier: containerIdentifier, zoneID: CKRecordZone.ID(zoneName: Self.zoneName))
     }
@@ -142,9 +150,6 @@ public actor SyncEngine {
         if let data = try? await database.syncMetaValue(key: Self.stateKey) {
             state = try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: data)
         }
-        // The stored state can still hold them from before a quit.
-        let purges = (try? await database.writer.read { try String.fetchAll($0, sql: "SELECT recordName FROM tombstone WHERE purgedItem IS NOT NULL") }) ?? []
-        guard engine == nil, !isStopped else { return }
         let container = CKContainer(identifier: containerIdentifier)
         let configuration = CKSyncEngine.Configuration(
             database: container.privateCloudDatabase,
@@ -153,7 +158,6 @@ public actor SyncEngine {
         )
         let engine = CKSyncEngine(configuration)
         self.engine = engine
-        engine.state.remove(pendingRecordZoneChanges: purges.map { .deleteRecord(recordID($0)) })
         engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
         await enqueuePendingChanges()
     }
@@ -161,6 +165,7 @@ public actor SyncEngine {
     public func stop() {
         isStopped = true
         engine = nil
+        deletionCheck?.cancel()
     }
 
     public func manualSync() async {
@@ -172,6 +177,19 @@ public actor SyncEngine {
             if let unsavedState { await saveState(unsavedState) }
         }
         do {
+            // What was deleted here goes out only after a fetch that began later.
+            let deletions = try await deletionsToCheck()
+            if !deletions.isEmpty {
+                let wasFetching = isFetching
+                fetchFailed = false
+                try await engine.fetchChanges()
+                if wasFetching { try await engine.fetchChanges() } // the first may be the one that was running
+                guard self.engine != nil else { return }
+                await settleFetched()
+                noteChecked(deletions)
+                await queuePendingChanges()
+                guard self.engine != nil else { return }
+            }
             try await engine.sendChanges()
             try await engine.fetchChanges()
             // An event may have halted sync meanwhile; keep that status.
@@ -181,14 +199,12 @@ public actor SyncEngine {
             await settleFetched()
             guard self.engine != nil else { return }
             // Only now, so an item restored on another device isn't removed as an old one.
-            if !hasFailures {
-                let isFirst = !hasFetched
-                hasFetched = true
-                let hasPurged = try await database.purgeTrash()
-                if hasPurged || isFirst { await enqueuePendingChanges() }
-            }
+            if !hasFailures { try await database.purgeTrash() }
+            await scheduleDeletionCheck()
             settleStatus()
         } catch {
+            // Signing in to iCloud queues everything again.
+            if (error as? CKError)?.code != .notAuthenticated { await scheduleDeletionCheck() }
             Self.log.error("manualSync failed: \(String(describing: error), privacy: .public)")
             setStatus(.error(error.localizedDescription))
         }
@@ -204,14 +220,13 @@ public actor SyncEngine {
         guard let engine else { return }
         uploadProblem = nil // everything is tried again
         do {
-            let hasFetched = hasFetched
-            let (hasAccount, vaultIDs, itemIDs, attachmentIDs, tombstones) = try await database.writer.read { db in
+            let deletions = try await deletionsToSend()
+            let (hasAccount, vaultIDs, itemIDs, attachmentIDs) = try await database.writer.read { db in
                 (
                     try AccountRecord.fetchCount(db) > 0,
                     try String.fetchAll(db, sql: "SELECT id FROM vault WHERE syncState = 'pending'"),
                     try String.fetchAll(db, sql: "SELECT id FROM item WHERE syncState = 'pending'"),
-                    try String.fetchAll(db, sql: "SELECT id FROM attachment WHERE syncState = 'pending'"),
-                    try Self.deletionsToSend(db, hasFetched: hasFetched)
+                    try String.fetchAll(db, sql: "SELECT id FROM attachment WHERE syncState = 'pending'")
                 )
             }
             var changes: [CKSyncEngine.PendingRecordZoneChange] = []
@@ -223,17 +238,14 @@ public actor SyncEngine {
             changes += vaultIDs.map { .saveRecord(recordID("vault-\($0)")) }
             changes += itemIDs.map { .saveRecord(recordID("item-\($0)")) }
             changes += attachmentIDs.map { .saveRecord(recordID("attach-\($0)")) }
-            changes += tombstones.map { .deleteRecord(recordID($0)) }
+            changes += deletions.map { .deleteRecord(recordID($0)) }
             if !changes.isEmpty {
                 engine.state.add(pendingRecordZoneChanges: changes)
             }
+            await scheduleDeletionCheck()
         } catch {
             setStatus(.error(error.localizedDescription))
         }
-    }
-
-    static func deletionsToSend(_ db: Database, hasFetched: Bool) throws -> [String] {
-        try String.fetchAll(db, sql: "SELECT recordName FROM tombstone WHERE purgedItem IS NULL OR ?", arguments: [hasFetched])
     }
 
     func recordID(_ name: String) -> CKRecord.ID {
@@ -374,6 +386,7 @@ public actor SyncEngine {
         heldDeletions = []
         deletedInFetch = []
         confirming = []
+        checkedDeletions = nil
         unsavedState = nil
     }
 
@@ -405,7 +418,6 @@ public actor SyncEngine {
     /// Starts over with the iCloud account now signed in.
     private func switchCloudAccount() async {
         engine = nil
-        hasFetched = false
         do {
             try await uploadEverythingAgain(newAccount: true)
             setStatus(.accountUnavailable)
@@ -495,7 +507,12 @@ extension SyncEngine: CKSyncEngineDelegate {
 
         case .didFetchRecordZoneChanges(let result):
             guard result.zoneID == zoneID else { break }
-            if result.error == nil { await finishFetch() } else { confirming = [] }
+            if result.error == nil {
+                await finishFetch()
+            } else {
+                confirming = []
+                fetchFailed = true
+            }
 
         case .sentRecordZoneChanges(let sent):
             Self.log.info("sent: \(sent.savedRecords.count) saved, \(sent.failedRecordSaves.count) failed, \(sent.deletedRecordIDs.count) deleted")
@@ -507,11 +524,7 @@ extension SyncEngine: CKSyncEngineDelegate {
             }
             // Already gone from iCloud counts as deleted.
             let gone = sent.failedRecordDeletes.filter { [.unknownItem, .zoneNotFound].contains($0.value.code) }
-            for deletion in sent.deletedRecordIDs + gone.keys {
-                try? await database.writer.write { db in
-                    try db.execute(sql: "DELETE FROM tombstone WHERE recordName = ?", arguments: [deletion.recordName])
-                }
-            }
+            if await noteDeleted(sent.deletedRecordIDs + gone.keys) { await queuePendingChanges() }
             for (recordID, error) in sent.failedRecordDeletes where gone[recordID] == nil { noteUploadProblem(error) }
             for failure in sent.failedRecordSaves {
                 await handleSaveFailure(failure, syncEngine: syncEngine)
@@ -536,9 +549,14 @@ extension SyncEngine: CKSyncEngineDelegate {
 
         case .willFetchChanges:
             setStatus(.syncing)
+            isFetching = true
             await beginFetch()
 
-        case .didSendChanges, .didFetchChanges:
+        case .didFetchChanges:
+            isFetching = false
+            settleStatus()
+
+        case .didSendChanges:
             settleStatus()
 
         default:
@@ -553,6 +571,16 @@ extension SyncEngine: CKSyncEngineDelegate {
         let scope = context.options.scope
         guard syncEngine === engine else { return nil }
         var pending = syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }
+        // The stored state can hold deletions from before a quit, or from when it was offline.
+        let deletions = await Set((try? deletionsToSend()) ?? [])
+        let unchecked = pending.filter {
+            if case .deleteRecord(let id) = $0 { !deletions.contains(id.recordName) } else { false }
+        }
+        if !unchecked.isEmpty {
+            syncEngine.state.remove(pendingRecordZoneChanges: unchecked)
+            pending.removeAll { unchecked.contains($0) }
+            await scheduleDeletionCheck()
+        }
         guard !pending.isEmpty else { return nil }
         // Send the account by itself first: if it turns out to conflict with
         // another account, no vault or item has been uploaded yet.
@@ -752,6 +780,7 @@ extension SyncEngine: CKSyncEngineDelegate {
 
     /// Only what was uploaded before a fetch began can be confirmed by it.
     func beginFetch() async {
+        fetchFailed = false
         confirming = (try? await database.writer.read(Self.unconfirmedUploads)) ?? []
     }
 
@@ -837,18 +866,18 @@ extension SyncEngine: CKSyncEngineDelegate {
         return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
     }
 
-    private static func setWaitingRecords(_ db: Database, _ waiting: [String: String]) throws {
+    static func setWaitingRecords(_ db: Database, _ waiting: [String: String]) throws {
         try AppDatabase.setSyncMetaValue(db, JSONEncoder().encode(waiting), key: waitingKey)
     }
 
-    private static func parent(of record: CKRecord) -> String? {
+    static func parent(of record: CKRecord) -> String? {
         (record["vaultId"] as? String).map { "vault-\($0)" } ?? (record["itemId"] as? String).map { "item-\($0)" }
     }
 
     private func keepOrphans() async {
         let orphans = deferredRecords
         do {
-            let stored = try await database.writer.read(Self.waitingRecords)
+            var stored = try await database.writer.read(Self.waitingRecords)
             var waiting = stored
             for record in orphans { waiting[record.recordID.recordName] = Self.parent(of: record) }
             waiting = waiting.filter { !deletedInFetch.contains($0.key) && !deletedInFetch.contains($0.value) }
@@ -862,9 +891,13 @@ extension SyncEngine: CKSyncEngineDelegate {
                 guard !ready.isEmpty else { break }
                 asked.formUnion(ready)
                 await fetchAgain(ready, waiting: &waiting)
+                // An item whose deletion was taken back asks for its files.
+                let added = try await database.writer.read(Self.waitingRecords).filter { stored[$0.key] == nil && !asked.contains($0.key) }
+                stored.merge(added) { $1 }
+                waiting.merge(added) { $1 }
             }
             if waiting != stored {
-                let new = waiting
+                let (stored, new) = (stored, waiting)
                 try await database.writer.write { db in
                     // Only what changed here: others may have been added meanwhile.
                     var all = try Self.waitingRecords(db)
@@ -903,36 +936,6 @@ extension SyncEngine: CKSyncEngineDelegate {
         return (try? await database.writer.read { db in
             try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM \(table) WHERE id = ?)", arguments: [id])
         }) ?? nil ?? false
-    }
-
-    /// Whether this device deleted the record, or the vault or item it belongs to,
-    /// and iCloud hasn't heard yet. The deletion stands; something another device
-    /// added to a deleted vault goes with it.
-    private func isDeletedHere(_ record: CKRecord) async throws -> Bool {
-        let name = record.recordID.recordName
-        let parent = Self.parent(of: record)
-        let restored = record["trashedAt"] == nil ? record["updatedAt"] as? Date : nil
-        let (deleted, revived) = try await database.writer.write { db -> (Bool, [String]) in
-            if let restored, let revived = try AppDatabase.cancelPurge(db, recordName: name, restored: restored) {
-                var waiting = try Self.waitingRecords(db)
-                for file in revived where file != name { waiting[file] = name }
-                try Self.setWaitingRecords(db, waiting)
-                return (false, revived)
-            }
-            return (try Self.isDeleted(db, name: name, parent: parent), [])
-        }
-        engine?.state.remove(pendingRecordZoneChanges: revived.map { .deleteRecord(recordID($0)) })
-        if deleted { engine?.state.add(pendingRecordZoneChanges: [.deleteRecord(record.recordID)]) }
-        return deleted
-    }
-
-    private static func isDeleted(_ db: Database, name: String, parent: String?) throws -> Bool {
-        if try AppDatabase.hasTombstone(db, name) { return true }
-        guard let parent, try AppDatabase.hasTombstone(db, parent) else { return false }
-        // Moved out of the vault before it was deleted: not part of the deletion.
-        if let id = name.dropPrefixOrNil("item-"), try ItemRecord.exists(db, key: id) { return false }
-        try AppDatabase.addTombstones(db, [name])
-        return true
     }
 
     func applyRemoteRecord(_ record: CKRecord) async {
@@ -1078,7 +1081,7 @@ extension SyncEngine: CKSyncEngineDelegate {
         let unstored = (deferredRecords + failedRecords).filter { $0.recordType == "Item" }
         try await database.delete { db in
             var files: [String] = []
-            // Whoever deleted it had seen it.
+            // Whoever deleted it had fetched before, and would have kept what it hadn't seen.
             try Self.setUnconfirmed(db, upload: name, false)
             if let id = name.dropPrefixOrNil("item-") {
                 if try Self.unsentItems(db, "id = ?", id).contains(id) {
@@ -1120,7 +1123,7 @@ extension SyncEngine: CKSyncEngineDelegate {
                 try db.execute(
                     sql: "UPDATE attachment SET syncState = ? WHERE id = ?", arguments: [AttachmentRecord.dropped, id])
             }
-            try db.execute(sql: "DELETE FROM tombstone WHERE recordName = ?", arguments: [name])
+            try AppDatabase.removeTombstones(db, [name])
             return files
         }
     }
@@ -1145,7 +1148,12 @@ extension SyncEngine: CKSyncEngineDelegate {
             let sent = record["updatedAt"] as? Date
             confirming.remove(recordName) // uploaded again while a fetch is running
             try? await database.writer.write { db in
-                guard var item = try ItemRecord.fetchOne(db, key: id) else { return }
+                guard var item = try ItemRecord.fetchOne(db, key: id) else {
+                    // Deleted while its upload was in flight: that version was seen too.
+                    guard var deleted = try AppDatabase.deletedVersion(db, recordName) else { return }
+                    deleted.systemFields = systemFields
+                    return try AppDatabase.setDeletedVersion(db, deleted, recordName)
+                }
                 try Self.setUnconfirmed(db, upload: recordName, true)
                 item.ckSystemFields = systemFields
                 if sent.map({ abs(item.updatedAt.timeIntervalSince($0)) < 0.001 }) ?? true {

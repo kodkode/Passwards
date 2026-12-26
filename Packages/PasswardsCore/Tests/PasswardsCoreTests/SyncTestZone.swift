@@ -42,12 +42,12 @@ final class SyncTestZone: @unchecked Sendable { // used by one test at a time
     }
 
     func engine(_ database: AppDatabase) -> SyncEngine {
-        SyncEngine(database: database, containerIdentifier: "iCloud.test", fetchAccount: { nil }) { ids in
+        SyncEngine(database: database, containerIdentifier: "iCloud.test", fetchAccount: { nil }, fetchRecords: { ids in
             if self.isOffline { throw CKError(.networkFailure) }
             var found: [CKRecord.ID: CKRecord?] = [:]
             for id in ids { found.updateValue(self.records[id.recordName], forKey: id) }
             return found
-        }
+        }, versionTag: { $0.parent?.recordID.recordName })
     }
 
     var itemNames: Set<String> { Set(records.keys.filter { $0.hasPrefix("item-") }) }
@@ -121,12 +121,25 @@ final class SyncTestDevice {
 
     // MARK: Sending
 
+    /// The fetch before deletions are sent, see `manualSync`.
+    func checkDeletions(during: () async throws -> Void = {}) async throws {
+        let names = try await engine.deletionsToCheck()
+        guard !names.isEmpty else { return }
+        try await pull(during: during)
+        await engine.settleFetched()
+        await engine.noteChecked(names)
+    }
+
     /// Sends what is pending, except `heldBack`. Returns how many rounds it took.
+    /// `unchecked`: deletions too, without a fetch, like an earlier version of the app or
+    /// a deletion that crosses another device's upload.
     @discardableResult
-    func push(except heldBack: Set<String> = []) async throws -> Int {
+    func push(except heldBack: Set<String> = [], unchecked: Bool = false) async throws -> Int {
+        if !unchecked { try await checkDeletions() }
         for round in 1...6 {
             await engine.enqueuePendingChanges()
-            let (saves, deletions) = try await pending()
+            let saves = try await pendingSaves()
+            let deletions = unchecked ? try await env.tombstones().sorted() : try await engine.deletionsToSend()
             var isDone = true
             for name in saves where !heldBack.contains(name) {
                 guard let record = await engine.buildRecord(recordName: name) else { continue }
@@ -148,7 +161,7 @@ final class SyncTestDevice {
             }
             for name in deletions where !heldBack.contains(name) {
                 zone.delete(name, from: self)
-                try await env.database.writer.write { try $0.execute(sql: "DELETE FROM tombstone WHERE recordName = ?", arguments: [name]) }
+                if await engine.noteDeleted([engine.recordID(name)]) { isDone = false }
             }
             if isDone { return round }
         }
@@ -156,15 +169,15 @@ final class SyncTestDevice {
         return .max
     }
 
-    private func isPending(_ name: String) async throws -> Bool { try await pending().saves.contains(name) }
+    private func isPending(_ name: String) async throws -> Bool { try await pendingSaves().contains(name) }
 
-    private func pending() async throws -> (saves: [String], deletions: [String]) {
+    private func pendingSaves() async throws -> [String] {
         try await env.database.writer.read { db in
             var saves: [String] = []
             for (prefix, table) in [("vault-", "vault"), ("item-", "item"), ("attach-", "attachment")] {
                 saves += try String.fetchAll(db, sql: "SELECT '\(prefix)' || id FROM \(table) WHERE syncState = 'pending'")
             }
-            return (saves, try SyncEngine.deletionsToSend(db, hasFetched: true))
+            return saves
         }
     }
 

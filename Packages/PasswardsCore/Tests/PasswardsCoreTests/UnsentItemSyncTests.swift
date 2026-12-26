@@ -5,7 +5,9 @@ import Testing
 @testable import PasswardsCore
 
 /// A vault is deleted on another device while this one has items in it that iCloud
-/// hasn't seen. They stay, and so does the vault, with nothing else in it.
+/// hasn't seen. They stay, and so does the vault, with nothing else in it. The other
+/// device deletes without fetching first, see `push(unchecked:)`; for one that does, see
+/// `StaleDeletionTests`.
 @Suite("Unsent items and deleted vaults")
 struct UnsentItemSyncTests {
     private struct Setup {
@@ -29,7 +31,7 @@ struct UnsentItemSyncTests {
 
     private func deleteTravel(_ s: Setup) async throws {
         try await s.deleter.env.vaults.deleteVault(id: s.travel.id)
-        try await s.deleter.push()
+        try await s.deleter.push(unchecked: true)
     }
 
     /// All devices and iCloud end up with the same, and nothing goes on being sent.
@@ -135,7 +137,7 @@ struct UnsentItemSyncTests {
         try await s.here.pull()
         if relaunch { try await s.here.relaunch() }
         try await s.here.push()
-        try await s.deleter.push()
+        try await s.deleter.push(unchecked: true)
         try await expectSettled(s, items: [s.item.id, added.id], vaults: [s.home.id, s.travel.id, new.id])
         #expect(try await s.deleter.env.attachments.decrypt(attachmentID: file) == Data("ticket".utf8))
     }
@@ -242,9 +244,9 @@ struct UnsentItemSyncTests {
     private func moveAndDelete(_ s: Setup) async throws -> Vault {
         let new = try await s.deleter.env.vaults.createVault(attributes: VaultAttributes(name: "New"))
         try await s.deleter.env.items.move(itemID: s.item.id, toVault: new.id)
-        try await s.deleter.push(except: ["vault-\(new.id)"])
+        try await s.deleter.push(except: ["vault-\(new.id)"], unchecked: true)
         try await s.deleter.env.vaults.deleteVault(id: s.travel.id)
-        try await s.deleter.push(except: ["vault-\(new.id)"])
+        try await s.deleter.push(except: ["vault-\(new.id)"], unchecked: true)
         return new
     }
 
@@ -258,7 +260,7 @@ struct UnsentItemSyncTests {
         #expect(try await s.here.env.items.allItems().count == 2)
         #expect(s.here.env.hasFile(s.file) && s.here.env.hasFile(s.otherFile))
         #expect(try await s.here.env.tombstones().isEmpty)
-        try await s.deleter.push()
+        try await s.deleter.push(unchecked: true)
         try await expectSettled(s, items: [s.item.id, s.other.id], vaults: [s.home.id, s.travel.id, new.id])
         for device in [s.here, s.deleter] {
             #expect(try await device.env.row(s.item.id)?.vaultId == new.id)
@@ -280,7 +282,7 @@ struct UnsentItemSyncTests {
         }
         if relaunch { try await s.here.relaunch() }
         try await s.here.push()
-        try await s.deleter.push()
+        try await s.deleter.push(unchecked: true)
         try await expectSettled(s, items: expected, vaults: [s.home.id, s.travel.id, new.id])
         if change == "edit the moving item" {
             // The newest change wins, with the place it was made in.
@@ -302,7 +304,7 @@ struct UnsentItemSyncTests {
         try await s.here.pull()
         try await s.here.push()
         #expect(try await s.here.env.items.item(id: s.item.id)?.details.notes == "written here")
-        try await s.deleter.push()
+        try await s.deleter.push(unchecked: true)
         // If the move won, nothing unsent is left in the old vault, so it goes.
         try await expectSettled(s, items: [s.item.id], vaults: hereIsNewer ? [s.home.id, s.travel.id, new.id] : [s.home.id, new.id])
         let item = try #require(try await s.here.env.items.item(id: s.item.id))
@@ -355,7 +357,7 @@ struct UnsentItemSyncTests {
     func uploadedDuringFetch(restart: Bool) async throws {
         let s = try await setup()
         _ = try await s.deleter.env.itemWithFile() // something to fetch
-        try await s.deleter.push()
+        try await s.deleter.push(unchecked: true)
         let (new, _) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
         try await s.here.pull(during: {
             try await deleteTravel(s)
@@ -408,7 +410,7 @@ struct UnsentItemSyncTests {
         try await s.deleter.pull()
         if what == "item" {
             try await s.deleter.env.items.deletePermanently(itemID: new.id)
-            try await s.deleter.push()
+            try await s.deleter.push(unchecked: true)
         } else {
             try await deleteTravel(s)
         }
@@ -432,7 +434,7 @@ struct UnsentItemSyncTests {
         let uploads = s.zone.uploads.count
         for _ in 0..<3 { try await s.here.push() }
         #expect(s.zone.uploads.count == uploads)
-        try await s.deleter.push()
+        try await s.deleter.push(unchecked: true)
         try await expectSettled(s, items: [s.item.id, added.id], vaults: [s.home.id, s.travel.id, new.id])
         #expect(s.zone.records["attach-\(file)"] != nil)
     }
@@ -448,7 +450,7 @@ struct UnsentItemSyncTests {
         #expect(try await s.here.env.row(added.id) != nil)
         if pushWhileWaiting { try await s.here.push() }
         if restart { try await s.here.relaunch() }
-        try await s.deleter.push()
+        try await s.deleter.push(unchecked: true)
         try await s.here.pull()
         #expect(try await s.here.env.row(added.id) != nil)
         #expect(s.here.env.hasFile(file))
@@ -503,7 +505,7 @@ struct UnsentItemSyncTests {
             if restarts.contains(2) { try await s.here.relaunch() }
             for _ in 0..<2 { try await s.here.push() } // while the deletion waits
             #expect(try await s.here.env.row(added.id) != nil)
-            try await s.deleter.push()
+            try await s.deleter.push(unchecked: true)
             try await s.here.pull()
             if restarts.contains(3) { try await s.here.relaunch() }
             try await s.here.push()
@@ -531,7 +533,7 @@ struct UnsentItemSyncTests {
         let (added, file) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
         try await s.here.push()
         #expect(s.zone.records["attach-\(file)"] == nil)
-        try await s.deleter.push()
+        try await s.deleter.push(unchecked: true)
         try await third.pull()
         try await third.push()
         try await s.here.pull()

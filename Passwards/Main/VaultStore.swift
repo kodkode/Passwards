@@ -242,6 +242,7 @@ final class VaultStore {
             optionReveal.start(self)
             ItemPictures.shared.load(for: summaries, from: appState.core)
             await updateUnsent()
+            await tellAboutReturnedItems()
         } catch {
             // A lock/unlock race or a single undecryptable record (e.g. a
             // foreign/corrupt CloudKit record) must never crash a password

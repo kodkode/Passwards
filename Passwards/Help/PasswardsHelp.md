@@ -277,6 +277,8 @@ Vaults keep different things apart, for example Personal and Work. Your items ar
 
 > Deleting a vault deletes everything in it for good, on all your synced devices. You have to type the vault's name first. Your first vault can't be deleted.
 
+If another device had added or changed an item in the vault and this Mac hadn't received that yet, the vault comes back with only those items in it. Move what you want to keep, and delete the vault again.
+
 # Collections
 
 A collection is a group of vaults with a name. Choose one to see only its items, for example only your work vaults.
@@ -317,7 +319,7 @@ Deleted items stay in **Recently Deleted** in the sidebar for 30 days. Open the 
 
 To delete it sooner, click **Delete Permanently…**. This can't be undone.
 
-> If another device has a change to the item that wasn't synced yet, the item comes back, so that the change isn't lost. You can then delete it again.
+> If another device had changed the item and this Mac hadn't received that change yet, the item comes back, so that the change isn't lost. Passwards tells you when that happens. You can then delete it again.
 
 ## Get back an earlier version
 

@@ -5,7 +5,8 @@ import Testing
 @testable import PasswardsCore
 
 /// Another device moves an item to a new vault and deletes the old one, but the new vault
-/// isn't here yet. The item must survive that, here and in iCloud.
+/// isn't here yet. The item must survive that, here and in iCloud. The other device sends
+/// its deletions without fetching first, see `push(unchecked:)`.
 @Suite("Moved items and deleted vaults")
 struct MovedItemSyncTests {
     private struct Setup {
@@ -38,7 +39,7 @@ struct MovedItemSyncTests {
 
     private func deleteOld(_ s: Setup) async throws {
         try await s.mover.env.vaults.deleteVault(id: s.old.id)
-        try await s.mover.push(except: [s.newVault])
+        try await s.mover.push(except: [s.newVault], unchecked: true)
     }
 
     /// Still there with everything, and nothing here tells iCloud to delete it.
@@ -73,7 +74,7 @@ struct MovedItemSyncTests {
         try await expectKept(s)
         try await s.here.push()
         try await expectKept(s)
-        try await s.mover.push()
+        try await s.mover.push(unchecked: true)
         try await s.here.pull(batch: batch, reversed: reversed)
         try await expectMoved(s)
     }
@@ -81,7 +82,7 @@ struct MovedItemSyncTests {
     @Test("Everything at once, in any order", arguments: [1, 2, .max], [false, true])
     func complete(batch: Int, reversed: Bool) async throws {
         let s = try await setup()
-        try await s.mover.push()
+        try await s.mover.push(unchecked: true)
         try await s.here.pull(batch: batch, reversed: reversed)
         try await expectMoved(s)
     }
@@ -89,12 +90,12 @@ struct MovedItemSyncTests {
     @Test("The deletion comes in a later fetch than the move")
     func laterFetch() async throws {
         let s = try await setup(uploaded: false)
-        try await s.mover.push(except: [s.newVault])
+        try await s.mover.push(except: [s.newVault], unchecked: true)
         try await s.here.pull()
         try await deleteOld(s)
         try await s.here.pull()
         try await expectKept(s)
-        try await s.mover.push()
+        try await s.mover.push(unchecked: true)
         try await s.here.pull()
         try await expectMoved(s)
     }
@@ -112,7 +113,7 @@ struct MovedItemSyncTests {
         }
         #expect(try await s.here.storedToken() == s.zone.number)
         #expect(try await s.here.env.row(s.item.id) != nil)
-        try await s.mover.push()
+        try await s.mover.push(unchecked: true)
         try await s.here.relaunch()
         try await s.here.pull()
         #expect(try await s.here.env.row(s.item.id)?.vaultId == s.new.id)
@@ -123,7 +124,7 @@ struct MovedItemSyncTests {
     @Test("The move can't be stored for a while, also across a relaunch", arguments: [false, true])
     func databaseFailure(relaunch: Bool) async throws {
         let s = try await setup()
-        try await s.mover.push()
+        try await s.mover.push(unchecked: true)
         // Not a constraint: that would mean the vault is missing.
         try await s.here.env.database.writer.write {
             try $0.execute(sql: "CREATE TRIGGER broken BEFORE UPDATE OF vaultId ON item BEGIN SELECT no_such_function(); END")
@@ -151,7 +152,7 @@ struct MovedItemSyncTests {
         try await s.here.env.database.writer.write { try $0.execute(sql: "DROP TRIGGER brokenMeta; DROP TRIGGER brokenDelete") }
         await s.here.engine.finishFetch()
         try await expectKept(s)
-        try await s.mover.push()
+        try await s.mover.push(unchecked: true)
         try await s.here.pull()
         try await expectMoved(s)
     }
@@ -160,7 +161,7 @@ struct MovedItemSyncTests {
     func manualSync() async throws {
         let s = try await setup()
         try await s.here.pull()
-        try await s.mover.push()
+        try await s.mover.push(unchecked: true)
         s.zone.isOffline = true
         try await s.here.pull()
         try await expectKept(s)
@@ -202,7 +203,7 @@ struct MovedItemSyncTests {
         try await s.here.env.vaults.updateVaultAttributes(VaultAttributes(name: "Renamed"), vaultID: s.old.id)
         try await s.here.push()
         #expect(!s.zone.vaultNames.contains("vault-\(s.old.id)"))
-        try await s.mover.push()
+        try await s.mover.push(unchecked: true)
         try await s.here.pull()
         try await expectMoved(s)
     }
@@ -213,7 +214,7 @@ struct MovedItemSyncTests {
         try await s.here.pull()
         let home = s.here.env.vault.id
         try await s.mover.env.items.move(itemID: s.item.id, toVault: home)
-        try await s.mover.push(except: [s.newVault])
+        try await s.mover.push(except: [s.newVault], unchecked: true)
         try await s.here.pull()
         try await expectKept(s)
         #expect(try await s.here.env.row(s.item.id)?.vaultId == home)
@@ -228,7 +229,7 @@ struct MovedItemSyncTests {
         let (_, otherFile) = try await s.here.env.itemWithFile(vaultID: s.old.id)
         try await s.here.push()
         try await s.here.pull()
-        try await s.mover.push(except: [s.newVault])
+        try await s.mover.push(except: [s.newVault], unchecked: true)
         try await deleteOld(s)
         try await s.here.pull()
         try await expectKept(s)
@@ -237,7 +238,7 @@ struct MovedItemSyncTests {
         } else {
             try await s.mover.env.vaults.deleteVault(id: s.new.id)
         }
-        try await s.mover.push(except: [s.newVault])
+        try await s.mover.push(except: [s.newVault], unchecked: true)
         try await s.here.pull()
         try await s.here.push()
         #expect(try await s.here.env.items.allSummaries().isEmpty)
@@ -253,14 +254,14 @@ struct MovedItemSyncTests {
         if change == "edit" { try await s.here.edit(s.item.id, notes: "older edit") } else { try await s.here.env.items.moveToTrash(itemID: s.item.id) }
         // The mover's change is the newer one.
         try await s.mover.edit(s.item.id, notes: "newest version")
-        try await s.mover.push(except: [s.newVault])
+        try await s.mover.push(except: [s.newVault], unchecked: true)
         try await s.here.push()
         try await s.here.pull()
         #expect(s.zone.records["item-\(s.item.id)"]?["vaultId"] as? String == s.new.id)
         try await s.here.push()
         #expect(s.zone.records["item-\(s.item.id)"]?["vaultId"] as? String == s.new.id)
 
-        try await s.mover.push()
+        try await s.mover.push(unchecked: true)
         try await s.here.pull()
         try await s.here.push()
         let item = try #require(try await s.here.env.items.item(id: s.item.id))
