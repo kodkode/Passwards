@@ -181,6 +181,7 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-25 | 16:34 IST | `swift test`, 49 extension tests, Mac and iOS builds, native host with the app closed, real browser test | ✅ 413 + 139, all others passed | Merge of `main`: its July fix (a page never opens the app by itself) carried into the new extension code. |
 | 2026-12-25 | 16:37 IST | Mac Release build of `main`, installed | ✅ | Signed, no test switches, opens and unlocks, sync starts. |
 | 2026-12-25 | 20:20–20:35 IST | `scripts/build-test-app.sh` (Mac Debug), iOS simulator Debug build (`-target PasswardsiOS`) | ✅ both BUILD SUCCEEDED | For website screenshots only, no code change: test app with made-up logins, simulator with `-uiPreview`. Build output kept outside the repo. |
+| 2026-12-26 | 22:24 IST | `swift test`, Mac and iOS Debug builds | ✅ 426 + 139 passed, both builds succeeded | PW-02: a vault deletion from another device waits for items still on their way out. 13 new tests; 12 of them fail on the old sync logic, the 13th is the ordinary case. |
 
 <!--
 To add a row, copy the line below and fill it in:
