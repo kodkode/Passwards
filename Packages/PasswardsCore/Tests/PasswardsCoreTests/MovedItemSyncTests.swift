@@ -223,14 +223,13 @@ struct MovedItemSyncTests {
 
     @Test("What was really deleted goes: the moved item, its new vault, and the rest of the old one", arguments: ["item", "new vault"])
     func reallyDeleted(what: String) async throws {
-        let s = try await setup()
-        // Something only this device had uploaded when the vault was deleted.
-        let (other, otherFile) = try await s.here.env.itemWithFile(vaultID: s.old.id)
-        for name in ["item-\(other.id)", "attach-\(otherFile)"] {
-            let record = try #require(await s.here.engine.buildRecord(recordName: name))
-            try s.zone.save(record, from: s.here)
-            await s.here.engine.markSynced(record)
-        }
+        let s = try await setup(uploaded: false)
+        // Uploaded here before the vault was deleted, and never seen by the other device.
+        let (_, otherFile) = try await s.here.env.itemWithFile(vaultID: s.old.id)
+        try await s.here.push()
+        try await s.here.pull()
+        try await s.mover.push(except: [s.newVault])
+        try await deleteOld(s)
         try await s.here.pull()
         try await expectKept(s)
         if what == "item" {

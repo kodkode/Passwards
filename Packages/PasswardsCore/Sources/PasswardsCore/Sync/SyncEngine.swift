@@ -57,6 +57,9 @@ public actor SyncEngine {
     var heldVaultDeletions: Set<CKRecord.ID> = []
     /// What this fetch deleted: records under it are never coming.
     private var deletedInFetch: Set<String> = []
+    /// Items uploaded since the last complete fetch. Their vault may have been deleted
+    /// before that, without this device knowing.
+    private var uploadedSinceFetch: Set<String> = []
     /// The newest state token, while something above is only in memory. Stored once
     /// that has been applied, so a quit before then fetches those changes again.
     private var unsavedState: Data?
@@ -370,6 +373,7 @@ public actor SyncEngine {
         failedDeletions = []
         heldVaultDeletions = []
         deletedInFetch = []
+        uploadedSinceFetch = []
         unsavedState = nil
     }
 
@@ -665,6 +669,7 @@ extension SyncEngine: CKSyncEngineDelegate {
         let deletions = heldVaultDeletions
         heldVaultDeletions = []
         await settleFetched(deletions)
+        if failedDeletions.isEmpty { uploadedSinceFetch = [] }
     }
 
     /// Moves first, then the deletion of the vaults the items were in.
@@ -689,6 +694,7 @@ extension SyncEngine: CKSyncEngineDelegate {
             for record in batch { await applyRemoteRecord(record) }
         }
         for recordID in vaults { await applyRemoteDeletion(recordID) } // once it's known what still waits
+        if !vaults.isEmpty { await queuePendingChanges() }
     }
 
     // MARK: Vault deletions that wait for an item
@@ -981,15 +987,15 @@ extension SyncEngine: CKSyncEngineDelegate {
     private func deleteLocally(_ recordID: CKRecord.ID) async throws {
         let name = recordID.recordName
         let unstored = (deferredRecords + failedRecords).filter { $0.recordType == "Item" }
+        let uploaded = Set(uploadedSinceFetch.compactMap { $0.dropPrefixOrNil("item-") })
         try await database.delete { db in
             var files: [String] = []
             if let id = name.dropPrefixOrNil("item-") {
-                let state = try ItemRecord.fetchOne(db, key: id).map { $0.trashedAt == nil ? $0.syncState : "trashed" }
-                if state == "pending" {
-                    // An edit iCloud hasn't seen is worth more than the deletion,
+                if try Self.unsentItems(db, "id", id).contains(id) {
+                    // An edit or file iCloud hasn't seen is worth more than the deletion,
                     // unless the item was in the trash here too.
-                    try db.execute(sql: "UPDATE item SET ckSystemFields = NULL WHERE id = ?", arguments: [id])
-                } else if state != nil {
+                    try db.execute(sql: "UPDATE item SET syncState = 'pending', ckSystemFields = NULL WHERE id = ?", arguments: [id])
+                } else if try ItemRecord.exists(db, key: id) {
                     files = try AppDatabase.deleteItems(db, ids: [id])
                 }
             } else if let id = name.dropPrefixOrNil("vault-") {
@@ -998,6 +1004,10 @@ extension SyncEngine: CKSyncEngineDelegate {
                 if !moves.isEmpty {
                     // Those only in memory would be forgotten by a relaunch.
                     try Self.setWaitingRecords(db, Self.waitingRecords(db).merging(moves) { $1 })
+                    // So would what was uploaded into the deleted vault.
+                    for item in uploaded {
+                        try db.execute(sql: "UPDATE item SET syncState = 'pending' WHERE id = ? AND vaultId = ?", arguments: [item, id])
+                    }
                     return []
                 }
                 if try VaultRecord.exists(db, key: id), try VaultRecord.fetchCount(db) == 1 {
@@ -1008,7 +1018,17 @@ extension SyncEngine: CKSyncEngineDelegate {
                 }
                 // Leaves tombstones for its contents: this device may have uploaded
                 // items that the deleting one never knew about.
-                files = try AppDatabase.deleteVault(db, id: id)
+                let items = try Set(String.fetchAll(db, sql: "SELECT id FROM item WHERE vaultId = ?", arguments: [id]))
+                let trashed = try String.fetchAll(db, sql: "SELECT id FROM item WHERE vaultId = ? AND trashedAt IS NOT NULL", arguments: [id])
+                let kept = try Self.unsentItems(db, "vaultId", id).union(uploaded.intersection(items).subtracting(trashed))
+                if kept.isEmpty {
+                    files = try AppDatabase.deleteVault(db, id: id)
+                } else {
+                    // What iCloud hadn't seen is worth more than the deletion. It can't be
+                    // moved while locked, so the vault comes back, with nothing else in it.
+                    files = try AppDatabase.deleteItems(db, ids: items.subtracting(kept).sorted())
+                    try db.execute(sql: "UPDATE vault SET syncState = 'pending', ckSystemFields = NULL WHERE id = ?", arguments: [id])
+                }
             } else if let id = name.dropPrefixOrNil("attach-") {
                 // History isn't synced, so an older version here may still need the
                 // file. `AttachmentStore.removeDropped` decides once unlocked.
@@ -1020,6 +1040,14 @@ extension SyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    /// The items with a change or file that iCloud hasn't seen, except those in the trash.
+    private static func unsentItems(_ db: Database, _ column: String, _ id: String) throws -> Set<String> {
+        try Set(String.fetchAll(db, sql: """
+            SELECT id FROM item WHERE \(column) = ? AND trashedAt IS NULL
+            AND (syncState = 'pending' OR id IN (SELECT itemId FROM attachment WHERE syncState = 'pending'))
+            """, arguments: [id]))
+    }
+
     /// Records that CloudKit accepted `record`: keeps the new etag, and marks the
     /// row synced unless it changed again while the save was in flight.
     func markSynced(_ record: CKRecord) async {
@@ -1029,6 +1057,7 @@ extension SyncEngine: CKSyncEngineDelegate {
             // Every item change bumps `updatedAt`. Dates are stored to the
             // millisecond, so compare with that much tolerance.
             let sent = record["updatedAt"] as? Date
+            uploadedSinceFetch.insert(recordName)
             try? await database.writer.write { db in
                 guard var item = try ItemRecord.fetchOne(db, key: id) else { return }
                 item.ckSystemFields = systemFields

@@ -74,6 +74,7 @@ struct VaultDeletionTests {
         let env = try await TestEnvironment.make()
         let travel = try await secondVault(env)
         let (item, file) = try await env.itemWithFile(vaultID: travel.id)
+        try await env.markAllSynced()
         let engine = env.engine
         await engine.applyRemoteDeletion(engine.recordID("vault-\(travel.id)"))
         #expect(try await env.vaults.allVaults().map(\.id) == [env.vault.id])
@@ -83,6 +84,21 @@ struct VaultDeletionTests {
         // A rename that failed because the vault is gone isn't uploaded as a new vault.
         await engine.recreate(engine.recordID("vault-\(travel.id)"))
         #expect(await engine.buildRecord(recordName: "vault-\(travel.id)") == nil)
+    }
+
+    @Test("Deleted on another device: an item iCloud hasn't seen stays, with its vault")
+    func remoteDeletionWithUnsentItem() async throws {
+        let env = try await TestEnvironment.make()
+        let travel = try await secondVault(env)
+        let (item, file) = try await env.itemWithFile(vaultID: travel.id)
+        let engine = env.engine
+        await engine.applyRemoteDeletion(engine.recordID("vault-\(travel.id)"))
+        #expect(try await env.row(item.id)?.vaultId == travel.id)
+        #expect(env.hasFile(file))
+        #expect(try await env.tombstones().isEmpty)
+        for name in ["vault-\(travel.id)", "item-\(item.id)", "attach-\(file)"] {
+            #expect(await engine.buildRecord(recordName: name) != nil)
+        }
     }
 
     /// Another device made a new vault, moved the item there and deleted the item's
