@@ -52,6 +52,7 @@ struct UnsentItemSyncTests {
             #expect(try await device.vaultIDs() == vaults, sourceLocation: location)
             #expect(try await device.env.tombstones().isEmpty, sourceLocation: location)
             #expect(try await device.env.database.writer.read(SyncEngine.waitingRecords).isEmpty, sourceLocation: location)
+            #expect(try await device.unconfirmed().isEmpty, sourceLocation: location)
         }
     }
 
@@ -310,5 +311,111 @@ struct UnsentItemSyncTests {
         let versions = try await s.here.env.items.versions(itemID: s.item.id).map(\.details.notes)
         #expect(hereIsNewer || versions.contains("written here"))
         #expect(try await s.here.env.attachments.decrypt(attachmentID: s.file) == Data("scan".utf8))
+    }
+
+    // MARK: Uploaded, but not yet confirmed by a fetch
+
+    @Test("Uploaded into a vault that was already deleted: stays, also after a restart", arguments: [false, true], [1, .max])
+    func restartBeforeFetch(restart: Bool, batch: Int) async throws {
+        let s = try await setup()
+        let (new, file) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+        try await deleteTravel(s)
+        try await s.here.push()
+        #expect(s.zone.itemNames.contains("item-\(new.id)"))
+        if restart { try await s.here.relaunch() }
+        try await s.here.pull(batch: batch)
+        #expect(try await s.here.env.row(new.id) != nil)
+        #expect(s.here.env.hasFile(file))
+        #expect(try await s.here.env.tombstones().isDisjoint(with: ["item-\(new.id)", "attach-\(file)"]))
+        try await s.here.push()
+        #expect(s.zone.itemNames.contains("item-\(new.id)"))
+        #expect(s.zone.records["attach-\(file)"] != nil)
+        try await expectSettled(s, items: [new.id], vaults: [s.home.id, s.travel.id])
+        #expect(try await s.deleter.env.attachments.decrypt(attachmentID: file) == Data("ticket".utf8))
+    }
+
+    @Test("The same, if the app quit before it heard that iCloud has the item", arguments: [false, true])
+    func lostAnswer(restartAgain: Bool) async throws {
+        let s = try await setup()
+        let (new, file) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+        try await deleteTravel(s)
+        s.here.losesAnswers = true
+        try await s.here.push()
+        s.here.losesAnswers = false
+        try await s.here.relaunch()
+        try await s.here.push() // iCloud answers that it has them
+        if restartAgain { try await s.here.relaunch() }
+        try await s.here.pull()
+        #expect(try await s.here.env.row(new.id) != nil)
+        try await expectSettled(s, items: [new.id], vaults: [s.home.id, s.travel.id])
+        #expect(try await s.deleter.env.attachments.decrypt(attachmentID: file) == Data("ticket".utf8))
+    }
+
+    @Test("A fetch confirms only what was uploaded before it began", arguments: [false, true])
+    func uploadedDuringFetch(restart: Bool) async throws {
+        let s = try await setup()
+        _ = try await s.deleter.env.itemWithFile() // something to fetch
+        try await s.deleter.push()
+        let (new, _) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+        try await s.here.pull(during: {
+            try await deleteTravel(s)
+            try await s.here.push()
+        })
+        if restart { try await s.here.relaunch() }
+        try await s.here.pull()
+        #expect(try await s.here.env.row(new.id) != nil)
+        try await s.here.push()
+        #expect(s.zone.itemNames.contains("item-\(new.id)"))
+        #expect(s.zone.vaultNames.contains("vault-\(s.travel.id)"))
+    }
+
+    @Test("It stays protected until its vault is in iCloud again")
+    func deletionFetchedTwice() async throws {
+        let s = try await setup()
+        let (new, _) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+        try await deleteTravel(s)
+        try await s.here.push()
+        // The token isn't stored, so after a relaunch the same deletion is fetched again.
+        let token = try await s.here.env.database.syncMetaValue(key: SyncEngine.stateKey)
+        for _ in 0..<2 {
+            try await s.here.pull()
+            #expect(try await s.here.env.row(new.id) != nil)
+            try await s.here.env.database.setSyncMetaValue(try #require(token), key: SyncEngine.stateKey)
+            try await s.here.relaunch()
+        }
+        try await expectSettled(s, items: [new.id], vaults: [s.home.id, s.travel.id])
+    }
+
+    @Test("Once confirmed, a deletion of its vault takes it again, also after a restart", arguments: [false, true])
+    func confirmed(restart: Bool) async throws {
+        let s = try await setup()
+        _ = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+        try await s.here.push()
+        #expect(try await !s.here.unconfirmed().isEmpty)
+        try await s.here.pull()
+        #expect(try await s.here.unconfirmed().isEmpty)
+        if restart { try await s.here.relaunch() }
+        try await deleteTravel(s) // without having seen the new item
+        try await s.here.pull()
+        try await expectSettled(s, items: [], vaults: [s.home.id])
+    }
+
+    @Test("Uploaded, seen and deleted elsewhere: gone, whatever is confirmed here", arguments: ["item", "vault"], [false, true])
+    func seenAndDeleted(what: String, restart: Bool) async throws {
+        let s = try await setup()
+        let (new, _) = try await s.here.env.itemWithFile("ticket", vaultID: s.travel.id)
+        try await s.here.push()
+        try await s.deleter.pull()
+        if what == "item" {
+            try await s.deleter.env.items.deletePermanently(itemID: new.id)
+            try await s.deleter.push()
+        } else {
+            try await deleteTravel(s)
+        }
+        if restart { try await s.here.relaunch() }
+        try await s.here.pull(batch: 1)
+        #expect(try await s.here.env.row(new.id) == nil)
+        try await expectSettled(s, items: what == "item" ? [s.item.id, s.other.id] : [],
+                                vaults: what == "item" ? [s.home.id, s.travel.id] : [s.home.id])
     }
 }

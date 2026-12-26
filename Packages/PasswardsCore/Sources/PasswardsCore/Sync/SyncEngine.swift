@@ -57,9 +57,8 @@ public actor SyncEngine {
     var heldVaultDeletions: Set<CKRecord.ID> = []
     /// What this fetch deleted: records under it are never coming.
     private var deletedInFetch: Set<String> = []
-    /// Items uploaded since the last complete fetch. Their vault may have been deleted
-    /// before that, without this device knowing.
-    private var uploadedSinceFetch: Set<String> = []
+    /// The unconfirmed uploads that the running fetch confirms once it is complete.
+    private var confirming: Set<String> = []
     /// The newest state token, while something above is only in memory. Stored once
     /// that has been applied, so a quit before then fetches those changes again.
     private var unsavedState: Data?
@@ -373,7 +372,7 @@ public actor SyncEngine {
         failedDeletions = []
         heldVaultDeletions = []
         deletedInFetch = []
-        uploadedSinceFetch = []
+        confirming = []
         unsavedState = nil
     }
 
@@ -388,6 +387,8 @@ public actor SyncEngine {
             for key in newAccount ? Self.accountKeys : [Self.accountSystemFieldsKey, Self.accountPushedHashKey] {
                 try db.execute(sql: "DELETE FROM syncMeta WHERE key = ?", arguments: [key])
             }
+            // All of it is unsent again.
+            for name in try Self.unconfirmedUploads(db) { try Self.setUnconfirmed(db, upload: name, false) }
         }
     }
 
@@ -492,7 +493,8 @@ extension SyncEngine: CKSyncEngineDelegate {
             await applyFetched(changes.modifications.map(\.record), deletions: changes.deletions.map(\.recordID))
 
         case .didFetchRecordZoneChanges(let result):
-            if result.zoneID == zoneID, result.error == nil { await finishFetch() }
+            guard result.zoneID == zoneID else { break }
+            if result.error == nil { await finishFetch() } else { confirming = [] }
 
         case .sentRecordZoneChanges(let sent):
             Self.log.info("sent: \(sent.savedRecords.count) saved, \(sent.failedRecordSaves.count) failed, \(sent.deletedRecordIDs.count) deleted")
@@ -528,8 +530,12 @@ extension SyncEngine: CKSyncEngineDelegate {
                 }
             }
 
-        case .willSendChanges, .willFetchChanges:
+        case .willSendChanges:
             setStatus(.syncing)
+
+        case .willFetchChanges:
+            setStatus(.syncing)
+            await beginFetch()
 
         case .didSendChanges, .didFetchChanges:
             settleStatus()
@@ -669,7 +675,7 @@ extension SyncEngine: CKSyncEngineDelegate {
         let deletions = heldVaultDeletions
         heldVaultDeletions = []
         await settleFetched(deletions)
-        if failedDeletions.isEmpty { uploadedSinceFetch = [] }
+        await confirmUploads()
     }
 
     /// Moves first, then the deletion of the vaults the items were in.
@@ -695,6 +701,52 @@ extension SyncEngine: CKSyncEngineDelegate {
         }
         for recordID in vaults { await applyRemoteDeletion(recordID) } // once it's known what still waits
         if !vaults.isEmpty { await queuePendingChanges() }
+    }
+
+    // MARK: Uploads that no fetch has confirmed yet
+    //
+    // iCloud also accepts an item for a vault that another device has deleted. Until a
+    // fetch that began after the upload is complete, this device can't know, so the item
+    // counts as unsent when its vault's deletion arrives. That is stored together with
+    // "synced", one `syncMeta` row per record, because the app can quit in between.
+
+    private static let unconfirmedPrefix = "unconfirmedUpload:"
+
+    static func unconfirmedUploads(_ db: Database) throws -> Set<String> {
+        try Set(String.fetchAll(db, sql: "SELECT key FROM syncMeta WHERE key GLOB ?", arguments: [unconfirmedPrefix + "*"])
+            .map { String($0.dropFirst(unconfirmedPrefix.count)) })
+    }
+
+    private static func setUnconfirmed(_ db: Database, upload name: String, _ isUnconfirmed: Bool) throws {
+        if isUnconfirmed {
+            try AppDatabase.setSyncMetaValue(db, Data(), key: unconfirmedPrefix + name)
+        } else {
+            try db.execute(sql: "DELETE FROM syncMeta WHERE key = ?", arguments: [unconfirmedPrefix + name])
+        }
+    }
+
+    /// Only what was uploaded before a fetch began can be confirmed by it.
+    func beginFetch() async {
+        confirming = (try? await database.writer.read(Self.unconfirmedUploads)) ?? []
+    }
+
+    /// The fetch is complete and its deletions are applied, so these uploads are in vaults
+    /// that iCloud has. Except where that isn't settled: the vault's deletion still waits
+    /// or failed, or the vault itself has to be uploaded again.
+    private func confirmUploads() async {
+        let names = confirming
+        confirming = []
+        guard failedDeletions.isEmpty, !names.isEmpty else { return }
+        try? await database.writer.write { db in
+            let waiting = try Self.waitingVaultDeletions(db)
+            for name in names {
+                let vault = try Row.fetchOne(
+                    db, sql: "SELECT id, ckSystemFields IS NOT NULL AS isInCloud FROM vault WHERE id = (SELECT vaultId FROM item WHERE id = ?)",
+                    arguments: [name.dropPrefixOrNil("item-")])
+                if let vault, waiting.contains("vault-\(vault["id"] as String)") || !(vault["isInCloud"] as Bool) { continue }
+                try Self.setUnconfirmed(db, upload: name, false)
+            }
+        }
     }
 
     // MARK: Vault deletions that wait for an item
@@ -987,11 +1039,12 @@ extension SyncEngine: CKSyncEngineDelegate {
     private func deleteLocally(_ recordID: CKRecord.ID) async throws {
         let name = recordID.recordName
         let unstored = (deferredRecords + failedRecords).filter { $0.recordType == "Item" }
-        let uploaded = Set(uploadedSinceFetch.compactMap { $0.dropPrefixOrNil("item-") })
         try await database.delete { db in
             var files: [String] = []
+            // Whoever deleted it had seen it.
+            try Self.setUnconfirmed(db, upload: name, false)
             if let id = name.dropPrefixOrNil("item-") {
-                if try Self.unsentItems(db, "id", id).contains(id) {
+                if try Self.unsentItems(db, "id = ?", id).contains(id) {
                     // An edit or file iCloud hasn't seen is worth more than the deletion,
                     // unless the item was in the trash here too.
                     try db.execute(sql: "UPDATE item SET syncState = 'pending', ckSystemFields = NULL WHERE id = ?", arguments: [id])
@@ -1004,10 +1057,6 @@ extension SyncEngine: CKSyncEngineDelegate {
                 if !moves.isEmpty {
                     // Those only in memory would be forgotten by a relaunch.
                     try Self.setWaitingRecords(db, Self.waitingRecords(db).merging(moves) { $1 })
-                    // So would what was uploaded into the deleted vault.
-                    for item in uploaded {
-                        try db.execute(sql: "UPDATE item SET syncState = 'pending' WHERE id = ? AND vaultId = ?", arguments: [item, id])
-                    }
                     return []
                 }
                 if try VaultRecord.exists(db, key: id), try VaultRecord.fetchCount(db) == 1 {
@@ -1019,8 +1068,8 @@ extension SyncEngine: CKSyncEngineDelegate {
                 // Leaves tombstones for its contents: this device may have uploaded
                 // items that the deleting one never knew about.
                 let items = try Set(String.fetchAll(db, sql: "SELECT id FROM item WHERE vaultId = ?", arguments: [id]))
-                let trashed = try String.fetchAll(db, sql: "SELECT id FROM item WHERE vaultId = ? AND trashedAt IS NOT NULL", arguments: [id])
-                let kept = try Self.unsentItems(db, "vaultId", id).union(uploaded.intersection(items).subtracting(trashed))
+                let uploaded = "EXISTS (SELECT 1 FROM syncMeta WHERE key = '\(Self.unconfirmedPrefix)item-' || item.id)"
+                let kept = try Self.unsentItems(db, "vaultId = ?", id, or: uploaded)
                 if kept.isEmpty {
                     files = try AppDatabase.deleteVault(db, id: id)
                 } else {
@@ -1041,10 +1090,10 @@ extension SyncEngine: CKSyncEngineDelegate {
     }
 
     /// The items with a change or file that iCloud hasn't seen, except those in the trash.
-    private static func unsentItems(_ db: Database, _ column: String, _ id: String) throws -> Set<String> {
+    private static func unsentItems(_ db: Database, _ filter: String, _ id: String, or uploaded: String = "FALSE") throws -> Set<String> {
         try Set(String.fetchAll(db, sql: """
-            SELECT id FROM item WHERE \(column) = ? AND trashedAt IS NULL
-            AND (syncState = 'pending' OR id IN (SELECT itemId FROM attachment WHERE syncState = 'pending'))
+            SELECT id FROM item WHERE \(filter) AND trashedAt IS NULL
+            AND (syncState = 'pending' OR id IN (SELECT itemId FROM attachment WHERE syncState = 'pending') OR \(uploaded))
             """, arguments: [id]))
     }
 
@@ -1057,9 +1106,10 @@ extension SyncEngine: CKSyncEngineDelegate {
             // Every item change bumps `updatedAt`. Dates are stored to the
             // millisecond, so compare with that much tolerance.
             let sent = record["updatedAt"] as? Date
-            uploadedSinceFetch.insert(recordName)
+            confirming.remove(recordName) // uploaded again while a fetch is running
             try? await database.writer.write { db in
                 guard var item = try ItemRecord.fetchOne(db, key: id) else { return }
+                try Self.setUnconfirmed(db, upload: recordName, true)
                 item.ckSystemFields = systemFields
                 if sent.map({ abs(item.updatedAt.timeIntervalSince($0)) < 0.001 }) ?? true {
                     item.syncState = "synced"
@@ -1127,6 +1177,12 @@ extension SyncEngine: CKSyncEngineDelegate {
 
     /// iCloud has a version of this vault or item that wasn't seen here before a save.
     func resolveConflict(with serverRecord: CKRecord) async {
+        // That can be our own upload, if the app quit before it heard of it. No fetch
+        // brought this version, so it isn't confirmed either.
+        if serverRecord.recordType == "Item" {
+            confirming.remove(serverRecord.recordID.recordName)
+            try? await database.writer.write { try Self.setUnconfirmed($0, upload: serverRecord.recordID.recordName, true) }
+        }
         // Re-apply LWW against the server copy, then retry on top of it.
         await applyRemoteRecord(serverRecord)
         guard let (table, id) = Self.etagRow(serverRecord.recordID.recordName) else { return }

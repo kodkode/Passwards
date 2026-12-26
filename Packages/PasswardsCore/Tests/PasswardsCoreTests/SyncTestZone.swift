@@ -60,6 +60,8 @@ final class SyncTestDevice {
     let zone: SyncTestZone
     private(set) var engine: SyncEngine
     private var token = 0
+    /// iCloud accepts what is sent, but the app quits before it hears that.
+    var losesAnswers = false
 
     init(_ env: TestEnvironment, _ zone: SyncTestZone) {
         (self.env, self.zone, engine) = (env, zone, zone.engine(env.database))
@@ -96,18 +98,23 @@ final class SyncTestDevice {
     // MARK: Fetching
 
     /// A complete fetch, in batches of `batch` changes. `reversed`: the newest first.
-    func pull(batch: Int = .max, reversed: Bool = false) async throws {
+    /// `during` runs after iCloud has answered, before that is applied.
+    func pull(batch: Int = .max, reversed: Bool = false, during: () async throws -> Void = {}) async throws {
+        let end = zone.number
         var new = zone.changes.filter { $0.value.number > token && $0.value.device != ObjectIdentifier(self) }
             .sorted { ($0.value.number < $1.value.number) != reversed }.map(\.key)
-        guard zone.number > token else { return } // the engine reports no fetch then
+        guard end > token else { return } // the engine reports no fetch then
+        await engine.beginFetch()
+        let answer = zone.records
+        try await during()
         while !new.isEmpty {
             let part = Array(new.prefix(batch))
             new.removeFirst(part.count)
             var deleted: [CKRecord.ID] = []
-            for name in part where zone.records[name] == nil { deleted.append(await engine.recordID(name)) }
-            await engine.applyFetched(part.compactMap { zone.records[$0] }, deletions: deleted)
+            for name in part where answer[name] == nil { deleted.append(await engine.recordID(name)) }
+            await engine.applyFetched(part.compactMap { answer[$0] }, deletions: deleted)
         }
-        token = zone.number
+        token = end
         await engine.saveState(Data(String(token).utf8))
         await engine.finishFetch()
     }
@@ -138,7 +145,7 @@ final class SyncTestDevice {
                     if try await isPending(name), await engine.buildRecord(recordName: name) != nil { isDone = false }
                 } else {
                     try zone.save(record, from: self)
-                    await engine.markSynced(record)
+                    if !losesAnswers { await engine.markSynced(record) }
                 }
             }
             for name in deletions where !heldBack.contains(name) {
@@ -165,6 +172,7 @@ final class SyncTestDevice {
 
     // MARK: Looking
 
+    func unconfirmed() async throws -> Set<String> { try await env.database.writer.read(SyncEngine.unconfirmedUploads) }
     func titles() async throws -> [String] { try await env.items.allSummaries().map(\.overview.title).sorted() }
     func vaultIDs() async throws -> Set<String> { try await Set(env.vaults.allVaults().map(\.id)) }
     func versions(_ itemID: String) async throws -> Int {
