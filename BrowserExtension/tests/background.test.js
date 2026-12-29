@@ -219,7 +219,7 @@ async function signIns() {
     next: (username = "me", path = "login") => at(path, "remember-username", { username }), // step one sent
     listWaits() { let answer; list = new Promise((resolve) => { answer = resolve; }); return answer; },
     waits() { let approve; approval = new Promise((resolve) => { approve = resolve; }); return approve; },
-    fill: () => at("login", "fill-item", { itemID: "j" }),
+    fill: (itemID = "j") => at("login", "fill-item", { itemID }),
     submit: (password, extra = {}, path = "login") => at(path, "capture", { captured: { ...captured, password, ...extra } }),
     async offered(path = "home") {
       const { offer } = await at(path, "save-offer", {});
@@ -344,6 +344,35 @@ test("only a login of this site can be picked", async () => {
   answerLate(); await pickedLate;
   await late.submit("typed", {}, "password");
   assert.deepEqual(await late.offered(), CHOOSE); // nor the one before, on this page
+});
+
+test("a failed sign-in says nothing about who changes a password next", async () => {
+  const tab = await signIns();
+  await tab.fill();
+  await tab.submit("saved-secret");
+  await tab.load("login");
+  await tab.at("login", "save-offer", { showsLoginForm: true }); // the form again: it failed
+  await tab.submit("new", { username: "", kind: "change" }, "reset");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+});
+
+test("filling another login and sending the same again is no double click", async () => {
+  const tab = await signIns();
+  await tab.fill("j");
+  await tab.submit("typed");
+  await tab.fill("i");
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), ["update", "i"]);
+});
+
+test("the same password again on a new page is another sign-in", async () => {
+  const tab = await signIns();
+  await tab.fill();
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), FILLED);
+  await tab.load("login");
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), CHOOSE);
 });
 
 test("a fill approved after its page is gone is thrown away (PW-06B)", async () => {

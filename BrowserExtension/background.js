@@ -303,10 +303,10 @@ function createCaptures(now = Date.now) {
   return {
     // `url` is the page's own address as the browser reports it, never the tab's:
     // that one may already belong to the next page.
-    // `filledID` is the login the user had filled for it, see `createFills`.
-    add(tabId, url, { username = "", password, kind = "login", title = "" }, filledID) {
+    // `filledID` is the login the user had filled for it, `page` its number: see `createFills`.
+    add(tabId, url, { username = "", password, kind = "login", title = "" }, filledID, page) {
       if (!password) return;
-      byTab.set(tabId, { url, username, password, kind, title, filledID, at: now() });
+      byTab.set(tabId, { url, username, password, kind, title, filledID, page, at: now() });
     },
     get(tabId) {
       const entry = byTab.get(tabId);
@@ -421,7 +421,9 @@ function createFills(now = Date.now) {
       Object.assign(fill, { signedIn: true, at: now() });
       return itemID;
     },
-    // Signed in with another password than the saved one: perhaps as someone else.
+    // Filled after the last sign-in.
+    isNew(tabId) { return !!byTab.get(tabId) && !byTab.get(tabId).signedIn; },
+    // Signed in with another password than the saved one, or not at all: perhaps as someone else.
     doubt(tabId) { if (byTab.get(tabId)?.signedIn) byTab.delete(tabId); },
     // The page had no fields for it.
     failed(tabId, itemID) {
@@ -623,10 +625,11 @@ const PAGE_COMMANDS = {
     const remembered = step && sameOrigin(step.origin, url) && Date.now() - step.at < CAPTURE_TTL ? step.username : "";
     const login = { ...message.captured, username: message.captured.username || remembered };
     const before = captures.get(sender.tab.id);
-    // A double click sends the same sign-in twice.
+    // A double click sends the same sign-in twice, from the same page.
+    const page = fills.page(sender.tab.id);
     const isSame = before?.kind === login.kind && before.username === login.username && before.password === login.password
-      && sameOrigin(before.url, url);
-    captures.add(sender.tab.id, url, login, isSame ? before.filledID : fills.take(sender.tab.id, url, login.kind));
+      && before.page === page && !fills.isNew(sender.tab.id);
+    captures.add(sender.tab.id, url, login, isSame ? before.filledID : fills.take(sender.tab.id, url, login.kind), page);
     setTimeout(() => captures.get(sender.tab.id), CAPTURE_TTL + 1000); // drops it if it is still there
     return {};
   },
@@ -635,8 +638,12 @@ const PAGE_COMMANDS = {
 
   // Never answers with the password that was typed.
   async "save-offer"(message, { url, sender }) {
+    const hadOne = !!captures.get(sender.tab.id);
     const entry = captures.forPage(sender.tab.id, url, message.showsLoginForm);
-    if (!entry) return {};
+    if (!entry) {
+      if (hadOne) fills.doubt(sender.tab.id); // the sign-in failed, or its offer was ignored
+      return {};
+    }
     const state = await appState(PASSIVE);
     if (!state.paired || state.locked) { captures.drop(sender.tab.id); return {}; }
     // Redirects ask again; the app limits how often it compares passwords.
