@@ -174,19 +174,26 @@ public struct ItemRepository: Sendable {
             syncState: "pending",
             ckSystemFields: nil
         )
+        // The files are moved in with their rows, or a restore could take them for some of
+        // the replaced vault.
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("new-item-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: staging) }
         do {
-            // Files first: a row must never point at a file that isn't there.
             var attachments: [AttachmentRecord] = []
             for file in files {
                 let loaded = try await file.load()
                 attachments.append(try AttachmentStore.write(
                     loaded.data, filename: loaded.filename, id: file.id, itemID: item.id, key: itemKey,
-                    syncState: "pending", directory: database.attachmentsDirectory))
+                    syncState: "pending", directory: staging))
             }
-            let rows = attachments
+            let rows = attachments, directory = database.attachmentsDirectory
             try await database.writer.write { db in
                 try record.insert(db)
-                for row in rows { try row.insert(db) }
+                if !rows.isEmpty { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+                for row in rows {
+                    try row.insert(db)
+                    try FileManager.default.moveItem(at: staging.appendingPathComponent(row.id), to: directory.appendingPathComponent(row.id))
+                }
             }
         } catch {
             for file in files {

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import GRDB
 @testable import PasswardsCore
 
 /// Builds an unlocked in-memory environment for repository tests.
@@ -10,8 +11,13 @@ struct TestEnvironment {
     let items: ItemRepository
     let vault: Vault
 
-    static func make() async throws -> TestEnvironment {
-        let database = try AppDatabase.inMemory()
+    /// `folder`: on the disk like the app's vault, where reading goes on during a write.
+    static func make(in folder: URL? = nil) async throws -> TestEnvironment {
+        let database = try folder.map {
+            try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: true)
+            return try AppDatabase(writer: DatabasePool(path: $0.appendingPathComponent("vault.sqlite").path),
+                                   attachmentsDirectory: $0.appendingPathComponent("Attachments"))
+        } ?? AppDatabase.inMemory()
         let keyStore = KeyStore()
         let account = try AccountCrypto.createAccount(email: "t@example.com", password: "pw", iterations: 1000)
         await keyStore.setMasterKey(account.masterKey)

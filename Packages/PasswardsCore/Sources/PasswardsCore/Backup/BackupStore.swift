@@ -68,7 +68,8 @@ public struct BackupStore: Sendable {
     ///      device re-bootstraps a full fetch against the server instead of resuming
     ///      from a stale token and silently dropping already-synced items the backup
     ///      doesn't contain. What the app still has to do is noted there too.
-    ///   4. Only now remove the files of the replaced vault. If that fails, they are only in
+    ///   4. Only now remove the files that were here at the start of the transaction, and no
+    ///      others: one that came later is just being added. If that fails, they are only in
     ///      the way.
     ///
     /// `passwordChanged`: `account` has a password that was chosen just now. That is
@@ -91,9 +92,12 @@ public struct BackupStore: Sendable {
         try FileManager.default.createDirectory(at: attachmentsDirectory, withIntermediateDirectories: true)
         try ensureDiskSpace(for: contents.attachmentFiles)
 
-        let (stored, replaced) = try await database.writer.writeWithoutTransaction { db in
+        let (stored, replaced, obsolete) = try await database.writer.writeWithoutTransaction { db in
             var written: [WrittenFile] = []
             do {
+                // Now, because a file that comes later isn't the replaced vault's.
+                let obsolete = ((try? FileManager.default.contentsOfDirectory(atPath: attachmentsDirectory.path)) ?? [])
+                    .filter { !attachmentIDs.contains($0) }
                 var stored: AccountRecord?
                 try db.inTransaction(.immediate) {
                     try putFiles(of: contents, masterKey: masterKey, written: &written)
@@ -101,7 +105,7 @@ public struct BackupStore: Sendable {
                     return .commit
                 }
                 guard let stored else { throw StoreError.noAccount }
-                return (stored, written.compactMap(\.before))
+                return (stored, written.compactMap(\.before), obsolete)
             } catch {
                 for file in written {
                     // In one step, so a good copy is in place at any moment.
@@ -117,10 +121,7 @@ public struct BackupStore: Sendable {
         // commit, and the old vault would need its files. If it can't be written now
         // (somebody is reading), `collectGarbage` removes them at a later launch.
         guard (try? await database.writer.writeWithoutTransaction({ try $0.checkpoint(.full) })) != nil else { return stored }
-        let existing = (try? FileManager.default.contentsOfDirectory(at: attachmentsDirectory, includingPropertiesForKeys: nil)) ?? []
-        for file in existing where !attachmentIDs.contains(file.lastPathComponent) {
-            try? FileManager.default.removeItem(at: file)
-        }
+        await database.removeFiles(obsolete, in: attachmentsDirectory)
         return stored
     }
 

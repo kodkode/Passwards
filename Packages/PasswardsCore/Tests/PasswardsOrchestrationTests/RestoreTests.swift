@@ -493,6 +493,30 @@ extension TouchIDDueTests {
             #expect(try await contents(of: situation.core) == ["saved", "later"])
         }
 
+        /// Files are written before their rows, so for a moment a new one has none.
+        @Test("Cleaning up after a restore leaves a file that is just being added", arguments: [Target.sameAccount, .otherAccount])
+        func fileAddedMeanwhile(target: Target) async throws {
+            let situation = try await situation(target)
+            let backup = try BackupArchive.openContents(BackupArchive.decode(situation.backup.data), masterKey: situation.backup.account.masterKey)
+            let item = try #require(backup.items.first), files = situation.device.files
+            let old = try FileManager.default.contentsOfDirectory(atPath: files.path)
+            var added: AttachmentRecord?
+            let watcher = CommitWatcher()
+            watcher.didCommit = { db in
+                guard added == nil, (try? AccountRecord.fetchOne(db)?.id) == situation.backup.account.record.accountID else { return }
+                added = try? AttachmentStore.write(
+                    Data("new".utf8), filename: "new", id: UUID().uuidString, itemID: item.id, key: SymmetricKey(size: .bits256),
+                    syncState: AttachmentRecord.added, directory: files)
+            }
+            situation.core.database?.writer.add(transactionObserver: watcher, extent: .databaseLifetime)
+            try await restore(situation, with: .password)
+            let row = try #require(added)
+            try await situation.core.database?.writer.write { try row.insert($0) }
+            let kept = Set(backup.attachments.map(\.id)).union([row.id])
+            #expect(try Set(FileManager.default.contentsOfDirectory(atPath: files.path)) == kept)
+            #expect(!kept.isSuperset(of: old)) // those of the replaced vault are gone
+        }
+
         /// The other way round: the only good copy is the one that is here.
         @Test("A damaged file in the backup doesn't replace a good one")
         func damagedFileInBackup() async throws {

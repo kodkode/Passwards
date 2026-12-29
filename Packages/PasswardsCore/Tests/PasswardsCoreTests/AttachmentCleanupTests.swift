@@ -231,4 +231,30 @@ struct AttachmentCleanupTests {
             try await store.addIcon(imageData: Data("no picture".utf8), itemID: item.id)
         }
     }
+
+    /// So whoever looks inside a transaction, as a restore does, knows that a file without
+    /// a row isn't just being added.
+    @Test("A new file is there only together with its row", arguments: [true, false])
+    func fileComesWithRow(isNewItem: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("new-file-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let env = try await TestEnvironment.make(in: folder)
+        let (item, _) = try await env.itemWithFile()
+        let directory = env.database.attachmentsDirectory, store = try env.attachments
+        func names() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() }
+        let before = try names()
+        let start = AsyncStream<Void>.makeStream()
+        let adding = Task {
+            for await _ in start.stream { break }
+            if isNewItem { _ = try await env.itemWithFile("new") } else { try await store.add(data: Data("new".utf8), filename: "a", itemID: item.id) }
+        }
+        try await env.database.writer.write { _ in
+            start.continuation.finish()
+            Thread.sleep(forTimeInterval: 0.3) // long enough for everything up to the row
+            let now = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+            #expect(now == before)
+        }
+        try await adding.value
+        #expect(try names().count == before.count + 1)
+    }
 }

@@ -56,13 +56,14 @@ public struct AttachmentStore: Sendable {
     @discardableResult
     public func add(data: Data, filename: String, itemID: String) async throws -> String {
         let key = try await itemKey(itemID: itemID)
-        let record = try Self.write(
-            data, filename: filename, id: UUID().uuidString, itemID: itemID, key: key,
-            syncState: AttachmentRecord.added, directory: directory)
-        try await database.writer.write { db in
+        // In the transaction, or a restore could take the file for one of the replaced vault.
+        return try await database.writer.write { [directory] db in
+            let record = try Self.write(
+                data, filename: filename, id: UUID().uuidString, itemID: itemID, key: key,
+                syncState: AttachmentRecord.added, directory: directory)
             try record.insert(db)
+            return record.id
         }
-        return record.id
     }
 
     /// Writes the ciphertext file and returns the row to insert for it.
