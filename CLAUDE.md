@@ -267,3 +267,4 @@ Swift Testing (`@Test`/`#expect`), not XCTest. Crypto and TOTP changes must keep
 ## Dev references
 
 `docs/agent-teams.md`: how to run agent teams in this repo (enabled in `.claude/settings.local.json`).
+`docs/future-improvements.md`: small known weaknesses that were judged not worth a change yet.
