@@ -1,6 +1,8 @@
 import Testing
+import CloudKit
 import Foundation
 import CryptoKit
+import GRDB
 @testable import PasswardsCore
 
 @Suite("Encrypted backup")
@@ -161,6 +163,43 @@ struct BackupTests {
         // Wiped — start() will load state=nil and do a full server fetch+reconcile,
         // instead of resuming from a stale token and silently dropping synced items.
         #expect(try await db2.syncMetaValue(key: SyncEngine.stateKey) == nil)
+    }
+
+    /// Stopping sync doesn't wait for a fetch that is being stored.
+    @Test("A fetch that was still running can't write into the restored vault")
+    func fetchDuringRestore() async throws {
+        let attachDir = try tempDir()
+        let src = try await seed(attachDir: attachDir)
+        var backup = try await roundTrippedContents(src, attachDir: attachDir)
+        backup.contents.items[0].trashedAt = Date() // or its deletion would lose to it anyway
+
+        let device = try await TestEnvironment.make()
+        let engine = SyncEngine(database: device.database, containerIdentifier: "iCloud.test") { nil }
+        let zoneID = CKRecordZone.ID(zoneName: SyncEngine.zoneName)
+        let vault = try #require(try await device.vaults.vaultRecord(id: device.vault.id))
+        let arriving = (0..<2000).map { _ in
+            let id = UUID().uuidString
+            let vault = VaultRecord(id: id, encVaultKey: vault.encVaultKey, encAttributes: vault.encAttributes, createdAt: Date(), syncState: "synced")
+            return RecordCoder.record(for: vault, recordID: .init(recordName: "vault-\(id)", zoneID: zoneID))
+        }
+        let fetch = Task {
+            await engine.saveState(Data("before".utf8))
+            await engine.applyFetched(arriving, deletions: [])
+            await engine.saveState(Data("stale-token".utf8))
+        }
+        while try await device.database.writer.read({ try VaultRecord.fetchCount($0) }) < 3 { await Task.yield() }
+
+        await engine.stop()
+        try await BackupStore(database: device.database, attachmentsDirectory: device.database.attachmentsDirectory)
+            .restore(account: backup.account, contents: backup.contents)
+        await fetch.value
+        // What is left of it may also come only now.
+        await engine.applyFetched([arriving[0]], deletions: [.init(recordName: "item-\(src.itemID)", zoneID: zoneID)])
+        await engine.saveState(Data("stale-token".utf8))
+
+        #expect(try await device.database.writer.read { try VaultRecord.fetchCount($0) } == 1)
+        #expect(try await device.database.writer.read { try ItemRecord.fetchAll($0) }.map(\.id) == [src.itemID])
+        #expect(try await device.database.syncMetaValue(key: SyncEngine.stateKey) == nil)
     }
 
     @Test("Restore prunes the replaced vault's attachment files but keeps restored ones")

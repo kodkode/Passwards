@@ -101,5 +101,247 @@ extension TouchIDDueTests {
                 for: newer, recordID: .init(recordName: "account", zoneID: .init(zoneName: SyncEngine.zoneName))))
             #expect(try await database.writer.read { try AccountRecord.fetchOne($0) }?.encMasterKey == newer.encMasterKey)
         }
+
+        // MARK: Failures and crashes (PW-03)
+
+        enum Target: CaseIterable { case sameAccount, otherAccount, newDevice }
+        enum Credential: CaseIterable { case password, recoveryCode }
+
+        /// A device to restore on, with its vault open.
+        private struct Situation {
+            let device: TestDevice
+            let core: AccountController
+            let backup: Backup
+            let accountID: String?
+            let password: String
+            let titles: Set<String>
+        }
+
+        private static let token = Data("token".utf8)
+
+        private func situation(_ target: Target) async throws -> Situation {
+            let (source, sourceCore, backup) = try await backup()
+            let device: TestDevice, core: AccountController, result: Situation
+            switch target {
+            case .sameAccount:
+                (device, core) = (source, sourceCore)
+                try await core.changeAccountPassword(current: "backup-password", new: "old-password")
+                try await add("later", to: core)
+                result = Situation(device: device, core: core, backup: backup, accountID: backup.account.record.accountID,
+                                   password: "old-password", titles: ["saved", "later"])
+            case .otherAccount:
+                device = try TestDevice()
+                let account: AccountCrypto.NewAccount
+                (core, account) = try await setUp(device, title: "other", password: "old-password")
+                result = Situation(device: device, core: core, backup: backup, accountID: account.record.accountID,
+                                   password: "old-password", titles: ["other"])
+            case .newDevice:
+                device = try TestDevice()
+                core = await device.launch()
+                return Situation(device: device, core: core, backup: backup, accountID: nil, password: "", titles: [])
+            }
+            try await core.database?.setSyncMetaValue(Self.token, key: SyncEngine.stateKey)
+            try await core.enableTouchID()
+            return result
+        }
+
+        private func restore(_ situation: Situation, with credential: Credential) async throws {
+            let backup = situation.backup
+            switch credential {
+            case .password:
+                try await situation.core.restoreBackup(
+                    fileData: backup.data, password: "backup-password", typedSecretKey: backup.account.secretKey.formatted)
+            case .recoveryCode:
+                try await situation.core.restoreBackup(fileData: backup.data, recoveryCode: backup.code.formatted, newPassword: "new-password")
+            }
+        }
+
+        /// The titles of the items, whose files must all open.
+        private func contents(of core: AccountController) async throws -> Set<String> {
+            let items = try #require(try await core.itemRepository?.allItems())
+            for item in items {
+                for id in item.attachmentIDs {
+                    let file = try await core.attachmentStore?.decrypt(attachmentID: id)
+                    #expect(file == Data("file of \(item.overview.title)".utf8))
+                }
+                #expect(!item.attachmentIDs.isEmpty)
+            }
+            return Set(items.map(\.overview.title))
+        }
+
+        /// Starts the app on `device`, which must hold either the vault from before or the
+        /// restored one, complete and with everything that belongs to it.
+        private func expectOneWholeVault(_ situation: Situation, _ credential: Credential, on device: TestDevice, _ moment: String) async throws -> Bool {
+            let comment = Comment(rawValue: moment)
+            let hadTouchID = device.touchID.isOn
+            let core = await device.launch()
+            let database = try #require(core.database)
+            let token = try await database.syncMetaValue(key: SyncEngine.stateKey)
+            let count = try await database.writer.read { try ItemRecord.fetchCount($0) }
+            let isRestored = core.account?.id == situation.backup.account.record.accountID && count == 1
+            #expect(core.sync.isStarted == (core.account != nil), comment)
+
+            guard isRestored else {
+                #expect(core.account?.id == situation.accountID, comment)
+                guard situation.accountID != nil else {
+                    #expect(core.phase == .onboarding, comment)
+                    return false
+                }
+                #expect(core.phase == .locked && !core.needsSecretKeyEntry, comment)
+                #expect(token == Self.token, comment)
+                #expect(hadTouchID, comment)
+                #expect(await core.unlockWithTouchID(), comment)
+                #expect(try await contents(of: core) == situation.titles, comment)
+                core.lock()
+                await core.waitForKeyRemoval()
+                try await core.unlock(password: situation.password)
+                #expect(try await contents(of: core) == situation.titles, comment)
+                return false
+            }
+            #expect(core.phase == .locked && !core.needsSecretKeyEntry, comment)
+            #expect(token == nil, comment)
+            let marker = try await database.syncMetaValue(key: AppDatabase.accountLocallyChangedKey)
+            #expect((marker != nil) == (credential == .recoveryCode), comment)
+            // Its key may belong to the replaced vault.
+            #expect(core.touchIDStatus == .off && !device.hardware.hasKey, comment)
+            #expect(await !core.unlockWithTouchID(), comment)
+            try await core.unlock(password: credential == .password ? "backup-password" : "new-password")
+            #expect(try await contents(of: core) == ["saved"], comment)
+            // Once it is off, turning it on again lasts.
+            try await core.enableTouchID()
+            let next = await device.launch()
+            #expect(await next.unlockWithTouchID(), comment)
+            #expect(try await contents(of: next) == ["saved"], comment)
+            return true
+        }
+
+        @Test("A crash at any moment leaves one whole vault", arguments: Target.allCases, Credential.allCases)
+        func crashAtAnyMoment(target: Target, credential: Credential) async throws {
+            let situation = try await situation(target)
+            let device = situation.device
+            var copies: [(moment: String, device: TestDevice)] = []
+            func copy(_ moment: String) {
+                do { copies.append((moment, try device.copy())) } catch { Issue.record(error) }
+            }
+            // While the files are being written.
+            copy("before")
+            let files = try BackupArchive.openContents(BackupArchive.decode(situation.backup.data), masterKey: situation.backup.account.masterKey).attachmentFiles
+            let half = try #require(copies.last).device
+            for (id, data) in files { try data.write(to: half.files.appendingPathComponent(id)) }
+
+            let watcher = CommitWatcher()
+            watcher.willCommit = { copy("before commit") }
+            watcher.didCommit = { _ in copy("after commit") }
+            situation.core.database?.writer.add(transactionObserver: watcher, extent: .databaseLifetime)
+            device.keychain.onChange = { copy("Keychain changed") }
+            try await restore(situation, with: credential)
+            device.keychain.onChange = {}
+            #expect(situation.core.phase == .unlocked && situation.core.sync.isStarted)
+            #expect(try await contents(of: situation.core) == ["saved"])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: device.files.path) == Array(files.keys))
+            copy("after")
+
+            var restored: [Bool] = []
+            for (index, copy) in copies.enumerated() {
+                restored.append(try await expectOneWholeVault(
+                    situation, credential, on: copy.device, "\(index + 1) of \(copies.count), \(copy.moment)"))
+            }
+            // Replaced in one step, and never back.
+            #expect(restored.first == false && restored.last == true)
+            #expect(restored == restored.sorted { !$0 && $1 })
+        }
+
+        enum Stage: CaseIterable { case files, secretKey, database }
+
+        @Test("A restore that fails changes nothing, and works once the problem is gone", arguments: Target.allCases, Stage.allCases)
+        func failure(target: Target, stage: Stage) async throws {
+            let situation = try await situation(target)
+            let (device, core) = (situation.device, situation.core)
+            let database = try #require(core.database)
+            let file = try #require(try BackupArchive.openContents(
+                BackupArchive.decode(situation.backup.data), masterKey: situation.backup.account.masterKey).attachments.first?.id)
+            // Not on this device, so a failed restore may not leave it here.
+            let blocked = device.files.appendingPathComponent(file)
+            try? FileManager.default.removeItem(at: blocked)
+            switch stage {
+            case .files:
+                try FileManager.default.createDirectory(at: blocked.appendingPathComponent("in the way"), withIntermediateDirectories: true)
+            case .secretKey:
+                device.keychain.items["\(KeychainStore.service)|\(situation.backup.account.record.accountID)"] = nil
+                device.keychain.refusesToSave = true
+            case .database: // at the very end of the transaction
+                try await database.writer.write {
+                    try $0.execute(sql: "CREATE TRIGGER full BEFORE INSERT ON attachment BEGIN SELECT RAISE(ABORT, 'full'); END")
+                }
+            }
+            let phase = core.phase
+            let keychain = device.keychain.items
+            let names = try FileManager.default.contentsOfDirectory(atPath: device.files.path).sorted()
+
+            await #expect(throws: (any Error).self) { try await restore(situation, with: .password) }
+
+            #expect(core.phase == phase && core.account?.id == situation.accountID)
+            #expect(core.sync.isStarted)
+            #expect(device.keychain.items == keychain)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: device.files.path).sorted() == names)
+            if target != .newDevice {
+                #expect(try await database.syncMetaValue(key: SyncEngine.stateKey) == Self.token)
+                #expect(try await core.itemRepository?.allItems().count == situation.titles.count)
+                if target == .otherAccount { #expect(try await contents(of: core) == situation.titles) }
+            }
+
+            device.keychain.refusesToSave = false
+            if stage == .files { try FileManager.default.removeItem(at: blocked) }
+            try await database.writer.write { try $0.execute(sql: "DROP TRIGGER IF EXISTS full") }
+            try await restore(situation, with: .password)
+            #expect(try await expectOneWholeVault(situation, .password, on: device, "second try"))
+        }
+
+        @Test("Locking in the middle of a restore ends with the restored vault, locked")
+        func lockMeanwhile() async throws {
+            let situation = try await situation(.otherAccount)
+            let core = situation.core
+            situation.device.keychain.onChange = { MainActor.assumeIsolated { core.lock() } }
+            try await restore(situation, with: .password)
+            situation.device.keychain.onChange = {}
+            #expect(core.phase == .locked && core.touchIDStatus == .off && core.sync.isStarted)
+            #expect(await !core.keyStore.isUnlocked)
+            try await core.unlock(password: "backup-password")
+            #expect(try await contents(of: core) == ["saved"])
+        }
+
+        /// The key is right for the vault that stays, or was there before.
+        @Test("A failed restore never takes a Secret Key away", arguments: [Target.sameAccount, .newDevice])
+        func secretKeyStays(target: Target) async throws {
+            let situation = try await situation(target)
+            let keys = SecretKeys(blobs: situation.device.keychain), id = situation.backup.account.record.accountID
+            let another = try SecretKey.generate()
+            if target == .sameAccount { keys.delete(accountID: id) } else { try keys.save(another, accountID: id) }
+            try await situation.core.database?.writer.write {
+                try $0.execute(sql: "CREATE TRIGGER full BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT, 'full'); END")
+            }
+            await #expect(throws: (any Error).self) { try await restore(situation, with: .password) }
+            #expect(keys.load(accountID: id) == (target == .sameAccount ? situation.backup.account.secretKey : another))
+        }
+
+        @Test("A file that is already here is replaced only together with the vault", arguments: [false, true])
+        func differentFile(fails: Bool) async throws {
+            let situation = try await situation(.sameAccount)
+            let database = try #require(situation.core.database)
+            let contents = try BackupArchive.openContents(BackupArchive.decode(situation.backup.data), masterKey: situation.backup.account.masterKey)
+            let id = try #require(contents.attachments.first?.id)
+            let url = situation.device.files.appendingPathComponent(id)
+            try Data("another version".utf8).write(to: url)
+            if fails {
+                try await database.writer.write {
+                    try $0.execute(sql: "CREATE TRIGGER full BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT, 'full'); END")
+                }
+                await #expect(throws: (any Error).self) { try await restore(situation, with: .password) }
+                #expect(try Data(contentsOf: url) == Data("another version".utf8))
+            } else {
+                try await restore(situation, with: .password)
+                #expect(try Data(contentsOf: url) == contents.attachmentFiles[id])
+            }
+        }
     }
 }

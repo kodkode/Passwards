@@ -65,10 +65,13 @@ public final class SyncController {
     }
 
     private var lastDatabase: AppDatabase?
+    /// Between `start` and `stop`, also where sync is off or unavailable.
+    @ObservationIgnored private(set) var isStarted = false
 
     public func start(database: AppDatabase?) async {
         guard let database else { return }
         lastDatabase = database
+        isStarted = true
         guard Self.hasCloudKitEntitlement, syncEnabled else {
             status = .disabled
             return
@@ -110,6 +113,7 @@ public final class SyncController {
         // captured engine's stop() releases it and breaks that retain cycle.
         let old = engine
         engine = nil
+        isStarted = false
         status = .disabled
         await old?.stop()
     }

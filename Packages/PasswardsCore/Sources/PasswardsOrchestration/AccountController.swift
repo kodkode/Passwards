@@ -231,6 +231,7 @@ public final class AccountController {
             itemRepository = ItemRepository(database: db, keyStore: keyStore)
             attachmentStore = try? AttachmentStore(database: db, keyStore: keyStore)
             editorDrafts.attach(DraftStore(database: db, keyStore: keyStore))
+            if try await db.isTouchIDOutdated() { await resetTouchID(db) } // the app ended during a restore
             if let existing = try await vaultRepository?.account() {
                 account = existing
                 needsSecretKeyEntry = secretKeys.load(accountID: existing.id) == nil
@@ -868,7 +869,7 @@ public final class AccountController {
     }
 
     private func applyRestore(accountToStore: AccountRecord, contents: BackupContents, masterKey: SymmetricKey, secretKey: SecretKey, session: Int, passwordChanged: Bool = false) async throws {
-        guard let database, let attachmentStore, let vaultRepository else { throw BackupRestoreError.notUnlocked }
+        guard let database, let attachmentStore else { throw BackupRestoreError.notUnlocked }
         // Tear down any running sync engine first, and AWAIT it so the old engine
         // is fully released before we wipe its state token. `restore` clears the
         // persisted CKSyncEngine token, but a live engine keeps its token in memory
@@ -879,18 +880,29 @@ public final class AccountController {
         // `start()` then recreates the engine for a full fetch+reconcile.
         await sync.stop()
         let store = BackupStore(database: database, attachmentsDirectory: attachmentStore.directory)
+        let keyBefore = secretKeys.load(accountID: accountToStore.id)
+        let stored: AccountRecord
         do {
-            try await store.restore(account: accountToStore, contents: contents, passwordChanged: passwordChanged)
+            // First, because it can fail, and the restored vault can't be opened without
+            // it. An account never changes its Secret Key, so this is right for the vault
+            // that is here now, too, if it has the same account.
+            if keyBefore != secretKey { try secretKeys.save(secretKey, accountID: accountToStore.id) }
+            stored = try await store.restore(account: accountToStore, contents: contents, passwordChanged: passwordChanged)
         } catch {
-            await sync.start(database: database) // the vault is as it was
+            // The vault is as it was.
+            if let keyBefore {
+                if keyBefore != secretKey { try? secretKeys.save(keyBefore, accountID: accountToStore.id) }
+            } else if accountToStore.id != account?.id {
+                secretKeys.delete(accountID: accountToStore.id)
+            }
+            await sync.start(database: database)
             throw error
         }
+        // The vault has been replaced. From here on nothing may throw: the rest has to follow.
+        account = stored
+        // Its key may belong to the replaced vault; the user can turn it on again.
+        await resetTouchID(database)
         await editorDrafts.clear() // one from the replaced vault, if it was written meanwhile
-        try secretKeys.save(secretKey, accountID: accountToStore.id)
-        // Biometrics' per-device Secure-Enclave wrap may no longer match the
-        // restored master key, so reset it; the user can re-enroll while unlocked.
-        biometrics.disable()
-        account = try await vaultRepository.account()
         needsSecretKeyEntry = false
         if await openRestoredVault(masterKey: masterKey, session: session) {
             startSettingsProtection(masterKey, accountID: accountToStore.id, signedBefore: false)
@@ -898,6 +910,12 @@ public final class AccountController {
         }
         await sync.start(database: database)
         sync.kick()
+    }
+
+    private func resetTouchID(_ database: AppDatabase) async {
+        biometrics.disable()
+        guard !biometrics.isOn else { return } // tried again at the next launch
+        try? await database.noteTouchIDReset()
     }
 
     /// Unlocks the vault just restored, unless the app locked since the restore

@@ -51,32 +51,30 @@ public struct BackupStore: Sendable {
     /// Replaces the entire local vault with the backup's contents. Restored rows
     /// are marked `pending` with no CloudKit metadata so they re-sync cleanly.
     ///
-    /// The ordering is deliberate so the destructive DB swap is the single commit
-    /// point and a crash can't lose data:
+    /// One transaction decides: until it is committed, an error or a crash leaves the old
+    /// vault with all its files, and from then on the restored one is complete.
     ///   1. Pre-flight the free space the attachment ciphertext needs, BEFORE we
     ///      touch anything (`insufficientDiskSpace` aborts with the old vault intact).
-    ///   2. Write the backup's attachment ciphertext to disk FIRST, via `.atomic`
-    ///      writes. Restored attachments keep their original ids, so on a
-    ///      same-device restore a colliding id overwrites the live file — but an
-    ///      attachment's ciphertext is sealed once under a fixed UUID and never
-    ///      rewritten, so any colliding id holds byte-identical bytes and the
-    ///      atomic overwrite is content-preserving. What matters is that every
-    ///      restored file is on disk BEFORE the single commit in step 3.
-    ///   3. Clear + re-insert every row in ONE transaction. `syncMeta` is now in
-    ///      the wipe list so the CKSyncEngine state token is reset: on the next
-    ///      `start()` the device re-bootstraps a full fetch against the server
-    ///      instead of resuming from a stale token and silently dropping
-    ///      already-synced items the backup doesn't contain.
-    ///   4. Prune the replaced vault's now-orphaned ciphertext (ids not restored).
-    /// A crash before step 3 rolls back to the old vault (leaving only orphan
-    /// files, garbage-collected later); a crash during/after step 3 still leaves
-    /// every restored row's ciphertext already on disk — never a row pointing at
-    /// a missing file.
+    ///   2. Write the attachment ciphertext that isn't here yet. Files that are here stay
+    ///      untouched: a restored attachment keeps its ID, and its ciphertext is never
+    ///      rewritten, so the one here is the same (unless one of the two is damaged).
+    ///      After an error the new files are removed again; after a crash
+    ///      `AttachmentStore.collectGarbage` does it.
+    ///   3. Clear + re-insert every row in ONE transaction. `syncMeta` is in the wipe
+    ///      list so the CKSyncEngine state token is reset: on the next `start()` the
+    ///      device re-bootstraps a full fetch against the server instead of resuming
+    ///      from a stale token and silently dropping already-synced items the backup
+    ///      doesn't contain. What the app still has to do is noted there too.
+    ///   4. Only now replace files that differ and prune those of the replaced vault.
+    ///      Nothing here can fail the restore any more.
     ///
     /// `passwordChanged`: `account` has a password that was chosen just now. That is
     /// noted in the same transaction, or a crash right after it would let the first sync
     /// bring the older password back from iCloud.
-    public func restore(account: AccountRecord, contents: BackupContents, passwordChanged: Bool = false) async throws {
+    ///
+    /// Returns the account as it was stored.
+    @discardableResult
+    public func restore(account: AccountRecord, contents: BackupContents, passwordChanged: Bool = false) async throws -> AccountRecord {
         // The IDs become file names, and a crafted backup could name a path elsewhere.
         let attachmentIDs = Set(contents.attachments.map(\.id))
         guard attachmentIDs.allSatisfy({ UUID(uuidString: $0) != nil }), attachmentIDs.isSuperset(of: contents.attachmentFiles.keys) else {
@@ -85,10 +83,37 @@ public struct BackupStore: Sendable {
         try FileManager.default.createDirectory(at: attachmentsDirectory, withIntermediateDirectories: true)
         try ensureDiskSpace(for: contents.attachmentFiles)
 
-        for (id, data) in contents.attachmentFiles {
-            try data.write(to: attachmentsDirectory.appendingPathComponent(id), options: .atomic)
+        var added: [URL] = [], different: [URL: Data] = [:]
+        let stored: AccountRecord
+        do {
+            for (id, data) in contents.attachmentFiles {
+                let url = attachmentsDirectory.appendingPathComponent(id)
+                if let current = try? Data(contentsOf: url) {
+                    if current != data { different[url] = data }
+                } else {
+                    try data.write(to: url, options: .atomic)
+                    added.append(url)
+                }
+            }
+            stored = try await replaceRows(account: account, contents: contents, passwordChanged: passwordChanged)
+        } catch {
+            for url in added { try? FileManager.default.removeItem(at: url) }
+            throw error
         }
 
+        for (url, data) in different { try? data.write(to: url, options: .atomic) }
+        // Until the write-ahead log is on the disk for good, a power failure could undo the
+        // commit, and the old vault would need its files. If it can't be written now
+        // (somebody is reading), `collectGarbage` removes them at a later launch.
+        guard (try? await database.writer.writeWithoutTransaction({ try $0.checkpoint(.full) })) != nil else { return stored }
+        let existing = (try? FileManager.default.contentsOfDirectory(at: attachmentsDirectory, includingPropertiesForKeys: nil)) ?? []
+        for file in existing where !attachmentIDs.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
+        return stored
+    }
+
+    private func replaceRows(account: AccountRecord, contents: BackupContents, passwordChanged: Bool) async throws -> AccountRecord {
         try await database.writer.write { db in
             for table in ["itemVersion", "attachment", "item", "vault", "account", "tombstone", "accountKeyBackup", "syncMeta"] {
                 try db.execute(sql: "DELETE FROM \(table)")
@@ -96,6 +121,7 @@ public struct BackupStore: Sendable {
 
             try account.insert(db)
             if passwordChanged { try AppDatabase.markAccountLocallyChanged(db) }
+            try AppDatabase.setSyncMetaValue(db, Data([1]), key: AppDatabase.touchIDOutdatedKey)
 
             for vault in contents.vaults {
                 var v = vault
@@ -124,14 +150,8 @@ public struct BackupStore: Sendable {
             if let collections = contents.collections {
                 try AppDatabase.setSyncMetaValue(db, collections, key: CollectionStore.key)
             }
-        }
-
-        // The DB now references only the backup's attachments; delete leftover
-        // ciphertext from the replaced vault. Non-destructive to the restore.
-        let restoredIDs = Set(contents.attachments.map(\.id))
-        let existing = (try? FileManager.default.contentsOfDirectory(at: attachmentsDirectory, includingPropertiesForKeys: nil)) ?? []
-        for file in existing where !restoredIDs.contains(file.lastPathComponent) {
-            try? FileManager.default.removeItem(at: file)
+            guard let stored = try AccountRecord.fetchOne(db) else { throw StoreError.noAccount }
+            return stored
         }
     }
 

@@ -36,7 +36,8 @@ public actor SyncEngine {
     let versionTag: @Sendable (CKRecord) -> String?
     let cloud: any ReplacementCloud
     /// Set by `stop()`, so a `start()` suspended on the network can't create an
-    /// engine after its owner has let go of it.
+    /// engine after its owner has let go of it. Nothing that is still arriving is stored
+    /// then either: the vault may be replaced next, and it will be fetched again.
     private var isStopped = false
     /// Sticky for this engine's lifetime: a conflict can't resolve by itself, so
     /// don't ask CloudKit again on every save. Relaunching or toggling sync retries.
@@ -668,6 +669,7 @@ extension SyncEngine: CKSyncEngineDelegate {
     // MARK: Applying incoming records
 
     func saveState(_ data: Data) async {
+        guard !isStopped else { return }
         guard deferredRecords.isEmpty, !hasFailures, heldDeletions.isEmpty else {
             unsavedState = data
             return
@@ -945,6 +947,7 @@ extension SyncEngine: CKSyncEngineDelegate {
     }
 
     func applyRemoteRecord(_ record: CKRecord) async {
+        guard !isStopped else { return }
         do {
             if try await isDeletedHere(record) { return }
             switch record.recordType {
@@ -1073,6 +1076,7 @@ extension SyncEngine: CKSyncEngineDelegate {
     }
 
     func applyRemoteDeletion(_ recordID: CKRecord.ID) async {
+        guard !isStopped else { return }
         do {
             try await deleteLocally(recordID)
         } catch {

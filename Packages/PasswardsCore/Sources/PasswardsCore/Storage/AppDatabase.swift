@@ -216,6 +216,19 @@ public struct AppDatabase: Sendable {
         try setSyncMetaValue(db, Data([1]), key: accountLocallyChangedKey)
     }
 
+    /// Set by the transaction that restores a backup: Touch ID still holds the key of the
+    /// replaced vault. Kept until it is off, so that a crash in between can't leave a
+    /// Touch ID that opens this vault with the wrong key.
+    static let touchIDOutdatedKey = "touchIDOutdated"
+
+    public func isTouchIDOutdated() async throws -> Bool {
+        try await syncMetaValue(key: Self.touchIDOutdatedKey) != nil
+    }
+
+    public func noteTouchIDReset() async throws {
+        try await removeSyncMetaValues(keys: [Self.touchIDOutdatedKey])
+    }
+
     public func hasUnsentChanges() async throws -> Bool {
         try await writer.read { db in
             try Bool.fetchOne(db, sql: """
