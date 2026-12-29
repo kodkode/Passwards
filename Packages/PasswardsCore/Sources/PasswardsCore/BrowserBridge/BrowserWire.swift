@@ -96,8 +96,9 @@ public struct BrowserRequest: Codable, Sendable, Equatable {
         /// Popup "Copy": the app puts the password on the clipboard itself, so it
         /// is concealed and cleared like any other copy. No secret in the response.
         case credentialsCopy = "credentials.copy"
-        /// After a sign-in: is this login already saved (→ `matches`), and with
-        /// this password (→ `unchanged`)? No secret in the response.
+        /// After a sign-in: is this login already saved (→ `matches`, empty if several
+        /// have the username), and with this password (→ `unchanged`)? No secret in the
+        /// response.
         case loginCheck = "login.check"
         /// Create (or offer to update) a Login item from a submitted form.
         case loginSave = "login.save"
@@ -231,6 +232,7 @@ public struct BrowserResponse: Codable, Sendable, Equatable {
         public var hasPassword: Bool?
         public var favorite: Bool?
         public var urls: [String]?
+        /// Also in `candidates`.
         public var vaultID: String?
         /// Titles of its open Watchtower alerts, such as "Weak Password".
         public var alerts: [String]?

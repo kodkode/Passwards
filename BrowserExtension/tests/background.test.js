@@ -157,6 +157,50 @@ test("new or update: what the dialog starts with", () => {
   assert.equal(offer({}, { locked: true }), null);
 });
 
+test("several logins with the same username: only the one just filled may be preselected", () => {
+  const { saveOffer } = background({ answer: app() }).exports;
+  const entry = { url: "https://bank.com/x", username: "me", password: "12345", title: "Bank", kind: "login" };
+  const offer = (usernames, last, e = {}) => {
+    const candidates = usernames.map((username, n) => ({ itemID: `${n}`, title: "Bank", username, vaultID: `v${n}` }));
+    const check = (matches) => plain(saveOffer({ ...entry, ...e }, { matches, candidates, vaults: [] }, last));
+    // An app from before this fix names the first one as the match, a newer one names none.
+    const [before, now] = [check(candidates.slice(0, 1)), check([])];
+    assert.deepEqual(before, now);
+    return [now.mode, now.itemID];
+  };
+  for (const kind of ["login", "change"]) {
+    assert.deepEqual(offer(["me", "me"], undefined, { kind }), ["update", null]);
+    assert.deepEqual(offer(["me", "me"], "1", { kind }), ["update", "1"]);
+    assert.deepEqual(offer(["me", "me", "you"], "2", { kind }), ["update", null]); // filled, but not this username
+    assert.deepEqual(offer(["me", "me"], "gone", { kind }), ["update", null]);
+    assert.deepEqual(offer(["Me", "ME"], undefined, { kind }), ["update", null]);
+    assert.deepEqual(offer(["Me", "ME"], "1", { kind }), ["update", "1"]);
+    // Several, and the page didn't say whose password it is: not the one that has no username either.
+    assert.deepEqual(offer(["", "you"], undefined, { kind, username: "" }), ["update", null]);
+    assert.deepEqual(offer(["", "you"], "1", { kind, username: "" }), ["update", "1"]);
+    // No doubt.
+    assert.deepEqual(offer(["me"], undefined, { kind }), ["update", "0"]);
+    assert.deepEqual(offer(["ME", "me"], undefined, { kind }), ["update", "1"]);
+    assert.deepEqual(offer(["you", "Me"], "0", { kind }), ["update", "1"]);
+    assert.deepEqual(offer(["you"], undefined, { kind, username: "" }), ["update", "0"]);
+  }
+});
+
+test("of two logins with the same username, the one filled on this site gets the new password", async () => {
+  const twin = { ...login, itemID: "j" };
+  const save = async (fillOn) => {
+    const bg = background({ answer: app({ "login.check": { matches: [], candidates: [login, twin], vaults: [] } }) });
+    await bg.page(fillOn, "fill-item", { itemID: "j" });
+    await bg.page("https://bank.com/login", "capture", { captured });
+    const { offer } = await bg.page("https://bank.com/home", "save-offer", {});
+    await bg.page("https://bank.com/home", "save-login", { mode: offer.mode, itemID: offer.itemID ?? "" });
+    return [offer.itemID, callsTo(bg, "login.save")[0].itemID, callsTo(bg, "login.save")[0].createNew];
+  };
+  assert.deepEqual(await save("https://bank.com/login"), ["j", "j", undefined]);
+  // Nothing chosen: the app refuses an empty ID, instead of picking one.
+  assert.deepEqual(await save("https://other.com/login"), [null, "", undefined]);
+});
+
 test("the username of a two-step sign-in is remembered for the same site only", async () => {
   const saved = async (stepURL) => {
     const bg = background({ answer: app() });

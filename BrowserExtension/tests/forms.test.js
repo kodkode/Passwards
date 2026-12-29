@@ -117,6 +117,17 @@ test("codes over several boxes", () => {
   assert.equal(forms.splitCode("123456", 4), null);
 });
 
+test("logins to choose from can be told apart", () => {
+  const vaults = [{ id: "p", name: "Personal" }, { id: "w", name: "Work" }];
+  const names = (...candidates) => plain(forms.loginNames(candidates, vaults));
+  const bank = (username, vaultID) => ({ title: "Bank", username, vaultID });
+  assert.deepEqual(names(bank("me", "p"), bank("you", "w"), bank("", "w")), ["Bank (me)", "Bank (you)", "Bank"]);
+  assert.deepEqual(names(bank("me", "p"), bank("me", "w"), bank("you", "w")),
+    ["Bank (me), Personal", "Bank (me), Work", "Bank (you)"]);
+  // An app from before this fix doesn't say which vault.
+  assert.deepEqual(names(bank("me"), bank("me")), ["Bank (me)", "Bank (me)"]);
+});
+
 test("names for new logins", () => {
   assert.equal(forms.siteName("github.com", "GitHub"), "GitHub");
   assert.equal(forms.siteName("www.example.com"), "Example");

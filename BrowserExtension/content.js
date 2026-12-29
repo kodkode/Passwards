@@ -151,13 +151,22 @@ const PasswardsForms = (() => {
     return label[0].toUpperCase() + label.slice(1);
   }
 
-  return { role, classify, captured, isSubmit, splitCode, siteName };
+  // How the save dialog lists the logins of a site.
+  function loginNames(candidates, vaults) {
+    const names = candidates.map((c) => c.username ? `${c.title} (${c.username})` : c.title);
+    return names.map((name, i) => {
+      const vault = names.indexOf(name) !== names.lastIndexOf(name) && vaults.find((v) => v.id === candidates[i].vaultID);
+      return vault ? `${name}, ${vault.name}` : name;
+    });
+  }
+
+  return { role, classify, captured, isSubmit, splitCode, siteName, loginNames };
 })();
 
 if (typeof module !== "undefined") module.exports = PasswardsForms;
 
 if (typeof window !== "undefined" && window.top === window) (() => {
-  const { classify, captured, isSubmit, splitCode, siteName } = PasswardsForms;
+  const { classify, captured, isSubmit, splitCode, siteName, loginNames } = PasswardsForms;
 
   const send = async (cmd, extra = {}) => {
     try {
@@ -925,8 +934,8 @@ if (typeof window !== "undefined" && window.top === window) (() => {
     const title = make("input", { type: "text", value: offer.title, maxLength: 200, autocomplete: "off", spellcheck: false });
     const username = make("input", { type: "text", value: offer.username, maxLength: 200, autocomplete: "off", spellcheck: false });
     const vault = make("select", {}, ...offer.vaults.map((v) => make("option", { value: v.id, textContent: v.name })));
-    const target = make("select", {}, ...offer.candidates.map((c) =>
-      make("option", { value: c.itemID, textContent: c.username ? `${c.title} (${c.username})` : c.title })));
+    const names = loginNames(offer.candidates, offer.vaults);
+    const target = make("select", {}, ...offer.candidates.map((c, i) => make("option", { value: c.itemID, textContent: names[i] })));
     // Several logins and no telling which one was changed: the user has to say.
     if (!offer.itemID) target.prepend(make("option", { value: "", textContent: "Choose a login…", disabled: true }));
     target.value = offer.itemID ?? "";

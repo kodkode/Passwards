@@ -71,13 +71,57 @@ public enum BrowserLogins {
 
     // MARK: Saving
 
-    /// The saved login a sign-in belongs to: the same username, or the site's only
-    /// login when the page showed no username (many change-password pages don't).
+    /// The saved login a sign-in belongs to: the only one with that username, or the site's
+    /// only login when the page showed no username (many change-password pages don't).
+    /// nil if there are several: then the user has to choose.
     public static func existing(username: String, among siteLogins: [ItemSummary]) -> ItemSummary? {
-        if username.isEmpty, siteLogins.count == 1 { return siteLogins[0] }
-        // Hardly any site tells "Me@example.org" from "me@example.org".
-        return siteLogins.first { $0.overview.subtitle == username }
-            ?? siteLogins.first { $0.overview.subtitle.caseInsensitiveCompare(username) == .orderedSame }
+        let possible = username.isEmpty ? siteLogins : sameUsername(username, among: siteLogins)
+        return possible.count == 1 ? possible[0] : nil
+    }
+
+    /// Those spelled exactly like it, or else those that differ in case only: hardly any
+    /// site tells "Me@example.org" from "me@example.org". `background.js` has the same rule.
+    private static func sameUsername(_ username: String, among siteLogins: [ItemSummary]) -> [ItemSummary] {
+        let exact = siteLogins.filter { $0.overview.subtitle == username }
+        return exact.isEmpty ? siteLogins.filter { hasUsername($0, username) } : exact
+    }
+
+    private static func hasUsername(_ login: ItemSummary, _ username: String) -> Bool {
+        login.overview.subtitle.caseInsensitiveCompare(username) == .orderedSame
+    }
+
+    /// To choose from, those with that username first.
+    static func candidates(username: String, among siteLogins: [ItemSummary]) -> [BrowserResponse.Match] {
+        let sorted = siteLogins.filter { hasUsername($0, username) } + siteLogins.filter { !hasUsername($0, username) }
+        return sorted.prefix(50).map { login in
+            var match = match(login)
+            match.vaultID = login.vaultID
+            return match
+        }
+    }
+
+    /// The answer to `login.check`. `matches` is empty if several logins have the username,
+    /// because extensions before the fix of 2026-12-30 preselect the first of them.
+    public static func check(
+        id: UInt64, username: String, password: String, among siteLogins: [ItemSummary], vaults: [BrowserResponse.VaultName],
+        isolation: isolated (any Actor)? = #isolation, item: (String) async -> VaultItem?
+    ) async -> BrowserResponse {
+        var response = BrowserResponse(id: id, matches: [], candidates: candidates(username: username, among: siteLogins), vaults: vaults)
+        let existing = existing(username: username, among: siteLogins)
+        // Saved already if any login of that username has the password.
+        let same = siteLogins.filter { $0.id == existing?.id || hasUsername($0, username) }
+        guard !same.isEmpty else { return response }
+        response.matches = existing.map { [match($0)] } ?? []
+        response.unchanged = false
+        var isUnreadable = false
+        for login in same {
+            guard let item = await item(login.id) else { isUnreadable = true; continue }
+            guard item.details.firstField(withPurpose: .password)?.value != password else {
+                response.unchanged = true
+                return response
+            }
+        }
+        return isUnreadable ? BrowserResponse(id: id, error: "couldn't read item") : response
     }
 
     public enum SaveTarget: Equatable {

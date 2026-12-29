@@ -522,7 +522,7 @@ On a sign-up page, click the password field and choose **Use a strong password**
 After you sign in with a new or changed password, a card appears at the top right of the page.
 
 - **New login** makes a new item. Check the title, username and vault, then click **Save**.
-- **Update existing** changes the password of a login you have. The old password stays in its history.
+- **Update existing** changes the password of a login you have. If you have several with the same username, choose the right one from the list. The old password stays in its history.
 - **Not now** saves nothing.
 
 ## The toolbar button

@@ -90,6 +90,86 @@ struct BrowserLoginsTests {
         #expect(BrowserLogins.existing(username: "me@example.org", among: [upper, lower])?.id == "a")
     }
 
+    // MARK: Several logins with the same username (PW-06)
+
+    /// One login per vault, with the passwords "one", "two", …
+    private func check(_ username: String, _ password: String, among logins: [ItemSummary]) async -> BrowserResponse {
+        let passwords = ["one", "two", "three"]
+        return await BrowserLogins.check(id: 1, username: username, password: password, among: logins, vaults: []) { id in
+            guard let index = logins.firstIndex(where: { $0.id == id }), index < passwords.count else { return nil }
+            return BrowserLogins.newLogin(title: nil, username: "", password: passwords[index], url: "https://example.com", vaultID: "v")
+        }
+    }
+    private func inVault(_ vaultID: String, _ login: ItemSummary) -> ItemSummary {
+        ItemSummary(id: login.id, vaultID: vaultID, overview: login.overview, createdAt: login.createdAt, updatedAt: login.updatedAt, trashedAt: nil)
+    }
+
+    @Test("Of several logins with the same username, none is taken as the one that was used", arguments: [
+        ["me@a.com", "me@a.com"], ["ME@a.com", "Me@a.com"], ["bob", "me@a.com", "me@a.com"],
+    ])
+    func noGuessing(usernames: [String]) async {
+        let logins = usernames.enumerated().map { inVault("v\($0)", summary("\($0)", username: $1)) }
+        #expect(BrowserLogins.existing(username: "me@a.com", among: logins) == nil)
+        let reply = await check("me@a.com", "new", among: logins)
+        // An extension from before this fix offers to update the first of `matches`.
+        #expect(reply.matches == [] && reply.unchanged != true && reply.error == nil)
+        #expect(reply.candidates?.count == logins.count)
+        // One that doesn't say which login: nothing is overwritten, nothing is lost.
+        #expect(BrowserLogins.target(for: .init(id: 1, method: .loginSave, username: "me@a.com"), among: logins) == .new)
+        #expect(BrowserLogins.target(for: .init(id: 1, method: .loginSave, itemID: "1", username: "me@a.com"), among: logins) == .update(itemID: "1"))
+    }
+
+    @Test("A password that any of them has is saved already", arguments: [["me", "me"], ["me", "Me"], ["ME", "Me"], ["", ""], ["", "bob"]])
+    func savedInAnyOfThem(usernames: [String]) async {
+        let logins = usernames.enumerated().map { summary("\($0)", username: $1) }
+        let typed = usernames[0].lowercased()
+        #expect(await check(typed, "one", among: logins).unchanged == true)
+        #expect(await check(typed, "three", among: logins).unchanged != true)
+        #expect((await check(typed, "two", among: logins).unchanged == true) == (usernames[1] != "bob"))
+    }
+
+    @Test("Without a username on the page, one of several logins isn't it for having none either")
+    func noUsernameAnywhere() async {
+        let logins = [summary("a", username: ""), summary("b", username: "bob")]
+        #expect(BrowserLogins.existing(username: "", among: logins) == nil)
+        #expect(await check("", "new", among: logins).matches == [])
+    }
+
+    @Test func aSingleMatchIsStillFound() async {
+        let logins = [summary("a", username: "bob"), summary("b", username: "Me")]
+        let changed = await check("me", "new", among: logins), same = await check("me", "two", among: logins)
+        #expect(changed.matches?.map(\.itemID) == ["b"] && changed.unchanged == false)
+        #expect(same.unchanged == true)
+        #expect(await check("cat", "two", among: logins).matches == [])
+        // The site's only login, when the page showed no username.
+        #expect(await check("", "one", among: [logins[0]]).unchanged == true)
+        #expect(await check("", "new", among: [logins[0]]).unchanged == false)
+    }
+
+    @Test("The list to choose from says which vault, and never leaves out a login with that username")
+    func candidates() async {
+        let others = (0..<60).map { summary("o\($0)", username: "user\($0)") }
+        let logins = others + [inVault("home", summary("x", username: "me")), inVault("work", summary("y", username: "me"))]
+        // They are unreadable in this test, so ask for the list alone.
+        let list = BrowserLogins.candidates(username: "me", among: logins)
+        #expect(list.count == 50)
+        #expect(list.prefix(2).map(\.itemID) == ["x", "y"] && list.prefix(2).map(\.vaultID) == ["home", "work"])
+        #expect(list[2].itemID == "o0")
+    }
+
+    @Test("One that can't be read may be the one with this password")
+    func unreadable() async {
+        let logins = [summary("a", username: "me"), summary("b", username: "me")]
+        func reply(_ password: String) async -> BrowserResponse {
+            await BrowserLogins.check(id: 1, username: "me", password: password, among: logins, vaults: []) {
+                $0 == "a" ? nil : BrowserLogins.newLogin(title: nil, username: "me", password: "two", url: "https://a.com", vaultID: "v")
+            }
+        }
+        let unsure = await reply("new"), saved = await reply("two")
+        #expect(unsure.error != nil && unsure.candidates == nil)
+        #expect(saved.error == nil && saved.unchanged == true)
+    }
+
     @Test("Updating a login without a password field adds one instead of losing the password")
     func setPasswordAddsMissingField() {
         let username = ItemField(label: "username", kind: .text, value: "me", purpose: .username)

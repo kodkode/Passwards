@@ -332,22 +332,33 @@ function sameOrigin(a, b) {
   try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
 }
 
+// The same rule as `BrowserLogins.sameUsername` in the app.
+function sameUsername(username, logins) {
+  const exact = logins.filter((l) => l.username === username);
+  return exact.length ? exact : logins.filter((l) => l.username.toLowerCase() === username.toLowerCase());
+}
+
 // What the save dialog starts with, or null when there is nothing to save.
 // `check` is the app's answer to login.check.
 function saveOffer(entry, check, lastFilledID) {
   if (!check || check.error || !check.matches || check.unchanged) return null;
   const candidates = check.candidates ?? check.matches;
   const isChange = entry.kind === "change";
-  const existing = check.matches[0]
-    // Many change-password pages don't say whose password it is.
-    ?? (isChange || !entry.username ? candidates.find((c) => c.itemID === lastFilledID) : undefined);
+  // Not simply `check.matches`: apps before the fix of 2026-12-30 put the first of
+  // several logins with the same username there.
+  const same = sameUsername(entry.username, candidates);
+  // Many change-password pages don't say whose password it is.
+  const possible = entry.username && (same.length || !isChange) ? same : candidates;
+  const only = entry.username ? same : candidates;
+  // Never a guess: the only one there is, or the one the user has just filled.
+  const existing = only.length === 1 ? only[0] : possible.find((c) => c.itemID === lastFilledID);
   return {
     site: new URL(entry.url).hostname,
     title: entry.title,
     username: entry.username,
     passwordLength: [...entry.password].length,
     // An update without an itemID: the user has to choose which login it was.
-    mode: existing || (isChange && !entry.username && candidates.length) ? "update" : "new",
+    mode: existing || same.length || (isChange && !entry.username && candidates.length) ? "update" : "new",
     itemID: existing?.itemID ?? null,
     // An app from before version 2 decides by itself; then there is no choice.
     canChoose: !!check.candidates,

@@ -347,17 +347,9 @@ final class BrowserBridgeController: BrowserBridgeDelegate, BrowserPairingStore 
             return BrowserResponse(id: request.id, error: "too many requests")
         }
         recentChecks.append(Date())
-        let candidates = siteLogins(request, in: store)
-        let base = BrowserResponse(
-            id: request.id, matches: [], candidates: candidates.prefix(50).map(BrowserLogins.match), vaults: vaultNames(in: store))
-        guard let existing = BrowserLogins.existing(username: username, among: candidates) else { return base }
-        guard let item = await store.item(id: existing.id) else {
-            return BrowserResponse(id: request.id, error: "couldn't read item")
-        }
-        var response = base
-        response.matches = [BrowserLogins.match(existing)]
-        response.unchanged = item.details.firstField(withPurpose: .password)?.value == password
-        return response
+        return await BrowserLogins.check(
+            id: request.id, username: username, password: password, among: siteLogins(request, in: store),
+            vaults: vaultNames(in: store), item: { await store.item(id: $0) })
     }
 
     private func save(_ request: BrowserRequest, store: VaultStore) async -> BrowserResponse {
