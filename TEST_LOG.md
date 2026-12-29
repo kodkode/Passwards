@@ -209,6 +209,9 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-29 | 23:37 IST | `swift test`, Codex's 2 new tests for phase 3.2 at `91ec15d` | ❌ late record failed, as reported | An old record uploaded just before the overwrite stays if sync stops before the answer (PW-03B). The other test passes and shows the wrong message (PW-03C). |
 | 2026-12-29 | 23:40 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 492 + 157 tests, both builds | PW-03B: the time of the overwrite is kept even if sync stopped before the answer. The new test failed before. |
 | 2026-12-29 | 23:41 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 492 + 158 tests, both builds | PW-03C: if the Keychain can't be read after a failed restore, the message says so instead of claiming what it holds. The new test failed before. |
+| 2026-12-29 | 23:54–23:59 IST | swift test (`AutoLockDeadlinesTests`, lock and settings suites), Mac Debug build | ✅ after the fix | PW-07 (auto-lock). On the old rules the new tests failed (12 issues, then 3 for "an unlock counts as use"); 52/52 after the fix, 11 deliberate breaks noticed. |
+| 2026-12-30 | 00:01–00:02 IST | swift test (browser suites), node --test (extension) | ✅ after the fix | PW-06 (choice of login). On the old code 17 issues in the app's tests and 3 failed extension tests; none after the fix. 10 + 11 deliberate breaks noticed. |
+| 2026-12-30 | 00:02–00:03 IST | swift test (full suite), Mac and iOS Debug builds, node --test | ✅ 498 + 169 passed, extension 52/52, both builds succeeded | Phase 4 complete. Not run: the tests that click and type in the real apps (test app, Chromium), because they take the keyboard focus. |
 
 <!--
 To add a row, copy the line below and fill it in:
