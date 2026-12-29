@@ -201,6 +201,156 @@ test("of two logins with the same username, the one filled on this site gets the
   assert.deepEqual(await save("https://other.com/login"), [null, "", undefined]);
 });
 
+// Two logins with the same username. The steps happen in one tab; the result is what the
+// save dialog of the last one starts with.
+async function signIns() {
+  const twin = { ...login, itemID: "j" };
+  const bg = background({ answer: app({
+    "credentials.query": () => ({ matches: [login, twin] }),
+    "login.check": ({ password }) => ({ matches: [], candidates: [login, twin], vaults: [], unchanged: password === "saved-secret" }),
+  }) });
+  const at = (path, cmd, extra) => bg.page(`https://bank.com/${path}`, cmd, extra);
+  return {
+    bg, at,
+    load: (path) => at(path, "pending-fill"), // what every page sends first
+    fill: () => at("login", "fill-item", { itemID: "j" }),
+    submit: (password, extra = {}, path = "login") => at(path, "capture", { captured: { ...captured, password, ...extra } }),
+    async offered(path = "home") {
+      const { offer } = await at(path, "save-offer", {});
+      return offer && [offer.mode, offer.itemID];
+    },
+  };
+}
+const CHOOSE = ["update", null], FILLED = ["update", "j"];
+
+test("a filled login counts for one sign-in only", async () => {
+  // Dismissed, then signed in by hand (PW-06A).
+  let tab = await signIns();
+  await tab.fill();
+  await tab.submit("typed 1");
+  assert.deepEqual(await tab.offered(), FILLED);
+  await tab.at("home", "dismiss-offer");
+  await tab.submit("typed 2");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+
+  // The same after an offer that was ignored, or without one because nothing had changed.
+  for (const first of ["typed 1", "saved-secret"]) {
+    tab = await signIns();
+    await tab.fill();
+    await tab.submit(first);
+    await tab.offered();
+    await tab.submit("typed 2");
+    assert.deepEqual(await tab.offered(), CHOOSE, first);
+  }
+
+  // The first attempt failed on a page that stayed.
+  tab = await signIns();
+  await tab.fill();
+  await tab.submit("typed 1");
+  await tab.submit("typed 2");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+
+  // Filling again makes it certain again.
+  await tab.at("home", "dismiss-offer");
+  await tab.fill();
+  await tab.submit("typed 3");
+  assert.deepEqual(await tab.offered(), FILLED);
+});
+
+test("a filled login is forgotten with the page it was filled on", async () => {
+  let tab = await signIns();
+  await tab.fill();
+  await tab.load("login");
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+
+  tab = await signIns();
+  await tab.fill();
+  tab.bg.closeTab(1);
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+
+  // A fill that didn't reach the page.
+  tab = await signIns();
+  tab.bg.tabReply = { filled: false };
+  await tab.bg.popup("fill-tab", { tabId: 1, url: "https://bank.com/login", itemID: "j" });
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+});
+
+test("a filled login expires, and belongs to one tab and site", () => {
+  const { createFills, CAPTURE_TTL } = background({ answer: app() }).exports;
+  let now = 0;
+  const fills = createFills(() => now);
+  const url = "https://a.com/login";
+  fills.add(1, url, "j", true);
+  now = CAPTURE_TTL;
+  assert.equal(fills.get(1, "https://a.com/password"), "j");
+  assert.equal(fills.take(2, url, "login"), undefined);
+  assert.equal(fills.take(1, "https://b.com/", "login"), undefined);
+  now += 1;
+  assert.equal(fills.take(1, url, "login"), undefined);
+  // For a new password, the time starts with the sign-in.
+  fills.add(1, url, "j");
+  now += CAPTURE_TTL;
+  assert.equal(fills.take(1, url, "login"), "j");
+  now += CAPTURE_TTL;
+  assert.equal(fills.take(1, url, "change"), "j");
+  now += 1;
+  assert.equal(fills.take(1, url, "change"), undefined);
+});
+
+test("one sign-in: sent twice, over several pages, and with redirects", async () => {
+  let tab = await signIns();
+  await tab.fill();
+  await tab.submit("typed");
+  await tab.submit("typed"); // a double click
+  await tab.load("redirect");
+  assert.deepEqual(await tab.offered("redirect"), FILLED);
+  await tab.load("home");
+  assert.deepEqual(await tab.offered(), FILLED);
+
+  // Step one took only the name, from the menu on the page or from the popup.
+  for (const popup of [false, true]) {
+    tab = await signIns();
+    tab.bg.tabReply = { filled: true, onlyUsername: true };
+    if (popup) await tab.bg.popup("fill-tab", { tabId: 1, url: "https://bank.com/login", itemID: "j" });
+    else await tab.at("login", "picked-login", { itemID: "j" });
+    await tab.at("login", "remember-username", { username: "me" });
+    await tab.load("password");
+    await tab.submit("typed", { username: "" }, "password");
+    await tab.load("home");
+    assert.deepEqual(await tab.offered(), FILLED, `popup: ${popup}`);
+  }
+});
+
+test("a change-password page belongs to the login that signed in just before", async () => {
+  const change = { username: "", kind: "change" };
+  // Signed in with the saved password, then sent to a page that asks for a new one.
+  let tab = await signIns();
+  await tab.fill();
+  await tab.submit("saved-secret");
+  await tab.load("expired");
+  assert.equal(await tab.offered("expired"), undefined);
+  await tab.submit("new", change, "expired");
+  assert.deepEqual(await tab.offered("expired"), FILLED);
+  await tab.submit("newer", change, "expired"); // the site didn't accept the first
+  assert.deepEqual(await tab.offered(), FILLED);
+
+  // Not if someone signed in by hand since, or with a password that isn't the saved one.
+  for (const passwords of [["saved-secret", "typed"], ["typed"]]) {
+    tab = await signIns();
+    await tab.fill();
+    for (const password of passwords) {
+      await tab.submit(password);
+      await tab.offered();
+      await tab.at("home", "dismiss-offer");
+    }
+    await tab.submit("new", change, "settings");
+    assert.deepEqual(await tab.offered(), CHOOSE, `${passwords}`);
+  }
+});
+
 test("the username of a two-step sign-in is remembered for the same site only", async () => {
   const saved = async (stepURL) => {
     const bg = background({ answer: app() });

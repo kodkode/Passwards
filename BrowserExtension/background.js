@@ -303,9 +303,10 @@ function createCaptures(now = Date.now) {
   return {
     // `url` is the page's own address as the browser reports it, never the tab's:
     // that one may already belong to the next page.
-    add(tabId, url, { username = "", password, kind = "login", title = "" }) {
+    // `filledID` is the login the user had filled for it, see `createFills`.
+    add(tabId, url, { username = "", password, kind = "login", title = "" }, filledID) {
       if (!password) return;
-      byTab.set(tabId, { url, username, password, kind, title, at: now() });
+      byTab.set(tabId, { url, username, password, kind, title, filledID, at: now() });
     },
     get(tabId) {
       const entry = byTab.get(tabId);
@@ -367,19 +368,48 @@ function saveOffer(entry, check, lastFilledID) {
   };
 }
 
+// The login filled last in each tab: whose password a sign-in there was about. It
+// counts for one sign-in, because the next one may be typed by hand for another login
+// with the same username.
+function createFills(now = Date.now) {
+  const byTab = new Map();
+  return {
+    // `onlyUsername`: step one of a sign-in, so it goes on with the next page.
+    add(tabId, url, itemID, onlyUsername = false) { byTab.set(tabId, { url, itemID, onlyUsername, at: now() }); },
+    get(tabId, url) {
+      const fill = byTab.get(tabId);
+      if (fill && now() - fill.at > CAPTURE_TTL) { byTab.delete(tabId); return undefined; }
+      return fill && sameOrigin(fill.url, url) ? fill.itemID : undefined;
+    },
+    // The filled fields are gone, unless they were sent.
+    pageLoaded(tabId) {
+      const fill = byTab.get(tabId);
+      if (fill && !fill.onlyUsername && !fill.signedIn) byTab.delete(tabId);
+    },
+    // Which login a captured password belongs to, if that is known.
+    take(tabId, url, kind) {
+      const itemID = this.get(tabId, url);
+      // A new password is for whoever has signed in, and can take several attempts.
+      if (!itemID || kind === "change") return itemID;
+      const fill = byTab.get(tabId);
+      if (fill.signedIn) { byTab.delete(tabId); return undefined; }
+      Object.assign(fill, { signedIn: true, at: now() });
+      return itemID;
+    },
+    // Signed in with another password than the saved one: perhaps as someone else.
+    doubt(tabId) { if (byTab.get(tabId)?.signedIn) byTab.delete(tabId); },
+    drop(tabId) { byTab.delete(tabId); },
+  };
+}
+
 const captures = createCaptures();
-const lastFilled = new Map(); // tabId -> { itemID, origin }
+const fills = createFills();
 const usernames = new Map(); // tabId -> { username, origin, at }: step one of a two-step sign-in
 
 function forgetTab(tabId) {
   captures.drop(tabId);
-  lastFilled.delete(tabId);
+  fills.drop(tabId);
   usernames.delete(tabId);
-}
-
-function lastFilledIn(sender) {
-  const last = lastFilled.get(sender.tab.id);
-  return last && sameOrigin(last.origin, sender.url) ? last.itemID : undefined;
 }
 
 // ---------------------------------------------------------------- settings (no secrets)
@@ -439,10 +469,11 @@ async function flashing(work) {
 async function fillTab({ tabId, url, itemID }) {
   const creds = await rpc("credentials.fill", { url, itemID });
   if (creds.password == null) return { error: creds.error ?? "Passwards is locked" };
-  lastFilled.set(tabId, { itemID, origin: url });
-  return chrome.tabs.sendMessage(tabId, {
+  const result = await chrome.tabs.sendMessage(tabId, {
     cmd: "fill-form", origin: new URL(url).origin, username: creds.username, password: creds.password,
   });
+  if (result?.filled) fills.add(tabId, url, itemID, result.onlyUsername);
+  return result;
 }
 
 // The app asks, then hands the login to the next page of that site, once.
@@ -488,7 +519,7 @@ const PAGE_COMMANDS = {
     if (!state.paired || state.locked) return state;
     const result = await rpc("credentials.query", { url }, PASSIVE);
     const matches = result.matches ?? [];
-    const last = lastFilledIn(sender);
+    const last = fills.get(sender.tab.id, url);
     matches.sort((a, b) => (b.itemID === last) - (a.itemID === last));
     const icons = state.version >= 2 && matches.length
       ? (await rpc("item.icons", { itemIDs: matches.slice(0, 30).map((m) => m.itemID) }, PASSIVE)).icons : {};
@@ -498,7 +529,7 @@ const PAGE_COMMANDS = {
   // Its name was filled in step one of a sign-in: step two lists it first.
   async "picked-login"({ itemID }, { url, sender }) {
     const { matches = [] } = await rpc("credentials.query", { url }, PASSIVE);
-    if (matches.some((match) => match.itemID === itemID)) lastFilled.set(sender.tab.id, { itemID, origin: url });
+    if (matches.some((match) => match.itemID === itemID)) fills.add(sender.tab.id, url, itemID, true);
     return {};
   },
 
@@ -506,7 +537,7 @@ const PAGE_COMMANDS = {
     if (!sender.tab.active) return { error: "not in front" };
     const creds = await rpc("credentials.fill", { url, itemID: message.itemID });
     if (creds.password == null) return { error: creds.error ?? "Passwards is locked" };
-    lastFilled.set(sender.tab.id, { itemID: message.itemID, origin: url });
+    fills.add(sender.tab.id, url, message.itemID);
     return { username: creds.username, password: creds.password };
   },
 
@@ -526,7 +557,9 @@ const PAGE_COMMANDS = {
   "used-password"({ password }) { noteUsed(password); return {}; },
 
   // The page we opened is in front; a background tab didn't ask.
+  // Every page sends this first.
   async "pending-fill"(message, { url, sender }) {
+    fills.pageLoaded(sender.tab.id);
     if (!sender.tab.active) return {};
     // Don't trigger pairing UI from a page load; only ask when paired.
     if (!(await getStoredPairing())) return {};
@@ -542,7 +575,12 @@ const PAGE_COMMANDS = {
     if (await isHidden(url)) return {};
     const step = usernames.get(sender.tab.id);
     const remembered = step && sameOrigin(step.origin, url) && Date.now() - step.at < CAPTURE_TTL ? step.username : "";
-    captures.add(sender.tab.id, url, { ...message.captured, username: message.captured.username || remembered });
+    const login = { ...message.captured, username: message.captured.username || remembered };
+    const before = captures.get(sender.tab.id);
+    // A double click sends the same sign-in twice.
+    const isSame = before?.kind === login.kind && before.username === login.username && before.password === login.password
+      && sameOrigin(before.url, url);
+    captures.add(sender.tab.id, url, login, isSame ? before.filledID : fills.take(sender.tab.id, url, login.kind));
     setTimeout(() => captures.get(sender.tab.id), CAPTURE_TTL + 1000); // drops it if it is still there
     return {};
   },
@@ -557,9 +595,9 @@ const PAGE_COMMANDS = {
     if (!state.paired || state.locked) { captures.drop(sender.tab.id); return {}; }
     // Redirects ask again; the app limits how often it compares passwords.
     entry.check ??= await rpc("login.check", { url: entry.url, username: entry.username, password: entry.password }, PASSIVE);
-    const last = lastFilled.get(sender.tab.id);
-    const offer = saveOffer(entry, entry.check, last && sameOrigin(last.origin, entry.url) ? last.itemID : undefined);
+    const offer = saveOffer(entry, entry.check, entry.filledID);
     if (!offer) { captures.drop(sender.tab.id); return {}; }
+    if (entry.kind !== "change") fills.doubt(sender.tab.id);
     captures.markOffered(entry);
     return { offer };
   },
@@ -672,4 +710,4 @@ chrome.commands?.onCommand?.addListener(async (command, tab) => {
 // The pairing secret is in storage.local; content scripts have no need to read it.
 chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })?.catch?.(() => {});
 
-if (typeof module !== "undefined") module.exports = { browserName, createCaptures, saveOffer, route, CAPTURE_TTL, OFFER_SEEN };
+if (typeof module !== "undefined") module.exports = { browserName, createCaptures, createFills, saveOffer, route, CAPTURE_TTL, OFFER_SEEN };

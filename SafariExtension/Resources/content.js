@@ -264,7 +264,7 @@ if (typeof window !== "undefined" && window.top === window) (() => {
     if (!target) return { filled: false, reason: "no sign-in form on this page" };
     if (creds.username) setValue(target.username, creds.username);
     if (target.password && creds.password) setValue(target.password, creds.password);
-    return { filled: true };
+    return { filled: true, onlyUsername: !target.password };
   }
 
   function fillCode(code, codeFields = allForms().find((f) => f.kind === "code")?.codeFields) {
