@@ -7,6 +7,8 @@ import GRDB
 public struct BackupStore: Sendable {
     let database: AppDatabase
     let attachmentsDirectory: URL
+    /// Tests can say what the system reports.
+    var freeSpace: @Sendable (URL) -> FreeSpace = { FreeSpace(at: $0) }
 
     public init(database: AppDatabase, attachmentsDirectory: URL) {
         self.database = database
@@ -157,17 +159,35 @@ public struct BackupStore: Sendable {
 
     /// Ensures the volume backing the attachments directory can hold the backup's
     /// ciphertext (plus a margin for the DB write) BEFORE the destructive restore,
-    /// so a disk-full can't leave the vault half-replaced. Best-effort: if the OS
-    /// won't report capacity, it doesn't block the restore.
+    /// so a restore that can't fit is refused at once. Best-effort: if the OS won't report
+    /// capacity, it doesn't block the restore, and a disk that runs full after all is an
+    /// error like any other before the commit: the old vault stays.
     private func ensureDiskSpace(for files: [String: Data]) throws {
         let needed = files.values.reduce(0) { $0 + $1.count }
         guard needed > 0 else { return }
-        let values = try? attachmentsDirectory.resourceValues(
-            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
-        )
-        guard let available = values?.volumeAvailableCapacityForImportantUsage else { return }
+        guard let available = freeSpace(attachmentsDirectory).available else { return }
         if available < Int64(needed) + 16 * 1024 * 1024 {
             throw StoreError.insufficientDiskSpace
         }
+    }
+}
+
+/// What the system says about the free space of a volume, in bytes.
+struct FreeSpace: Sendable {
+    /// Free now.
+    var now: Int64?
+    /// With what macOS would remove to make room. It says 0 when it can't tell: on a
+    /// disk image, for example, or when the service that knows doesn't answer.
+    var afterCleanup: Int64?
+
+    /// Either is enough, since neither promises space that isn't there.
+    var available: Int64? { [now, afterCleanup].compactMap(\.self).max() }
+}
+
+extension FreeSpace {
+    init(at url: URL) {
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
+        now = values?.volumeAvailableCapacity.map(Int64.init)
+        afterCleanup = values?.volumeAvailableCapacityForImportantUsage
     }
 }

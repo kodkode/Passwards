@@ -139,6 +139,7 @@ Every DB column and CKRecord field with item or vault data is AES-256-GCM cipher
 - Clearing `syncMeta` forces a full fetch; with the old token, synced items the backup lacks would **silently disappear**. So the live engine must be stopped first, and `SyncController.stop()` must really tear it down (keep `engine` in a local before setting nil, then await its `stop()`), or it writes the old token back. `stop()` doesn't wait for a fetch that is being applied; `isStopped` keeps that from storing anything.
 - Restore resets Touch ID; the app then offers to turn it on again. After a crash the next launch turns it off, because its key may be the replaced vault's.
 - A failed restore leaves no Secret Key or file of the backup behind. The Secret Key of a replaced account stays in the Keychain on purpose: it may be the only copy.
+- **Free space** (`FreeSpace`): `volumeAvailableCapacityForImportantUsage` is 0, not nil, when macOS can't tell (a disk image, or its service doesn't answer), so take the larger of it and `volumeAvailableCapacity`. Refuse only if both are too small.
 - `makeBackup` also names the items whose attached file isn't in the backup.
 
 ### Secrets after a lock (`LockSecretsTests`)

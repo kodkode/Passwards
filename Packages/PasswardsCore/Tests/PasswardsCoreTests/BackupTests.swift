@@ -228,6 +228,42 @@ struct BackupTests {
         #expect(String(decoding: restored, as: UTF8.self) == "hello attachment")
     }
 
+    private static let plenty: Int64 = 1 << 40, tooLittle: Int64 = 16 << 20 // the margin alone
+
+    @Test("A restore goes ahead only if there is room, whichever of the two numbers macOS gets right", arguments: [
+        (now: plenty, afterCleanup: plenty, fits: true),
+        (tooLittle, plenty, true), // macOS will make room
+        (plenty, 0, true), // 0 when the service behind it doesn't answer, or the disk isn't APFS
+        (plenty, nil, true),
+        (nil, plenty, true),
+        (nil, nil, true), // nothing known: don't stand in the way
+        (tooLittle, tooLittle, false),
+        (tooLittle, 0, false),
+        (tooLittle, nil, false),
+        (nil, tooLittle, false),
+        (nil, 0, false),
+        (0, 0, false),
+    ] as [(now: Int64?, afterCleanup: Int64?, fits: Bool)])
+    func freeSpace(now: Int64?, afterCleanup: Int64?, fits: Bool) async throws {
+        let sourceDir = try tempDir(), attachDir = try tempDir()
+        let backup = try await roundTrippedContents(try await seed(attachDir: sourceDir), attachDir: sourceDir)
+        let old = try await seed(attachDir: attachDir)
+        var store = BackupStore(database: old.db, attachmentsDirectory: attachDir)
+        store.freeSpace = { _ in FreeSpace(now: now, afterCleanup: afterCleanup) }
+
+        if fits {
+            try await store.restore(account: backup.account, contents: backup.contents)
+        } else {
+            await #expect(throws: BackupStore.StoreError.insufficientDiskSpace) {
+                try await store.restore(account: backup.account, contents: backup.contents)
+            }
+        }
+        let account = try await old.db.writer.read { try AccountRecord.fetchOne($0)?.id }
+        #expect(account == (fits ? backup.account.id : old.account.record.accountID))
+        let files = try FileManager.default.contentsOfDirectory(atPath: attachDir.path)
+        #expect(files == (fits ? Array(backup.contents.attachmentFiles.keys) : [old.attachID]))
+    }
+
     @Test("Password-only backup strips the recovery escrow from the header")
     func passwordOnlyBackupStripsRecovery() throws {
         let key = EncryptedBlob.generateKey()
