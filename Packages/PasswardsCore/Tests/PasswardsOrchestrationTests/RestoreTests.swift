@@ -364,6 +364,22 @@ extension TouchIDDueTests {
             #expect(situation.device.keychain.items[entry] == Data("written by a later version".utf8))
         }
 
+        /// The entry is back, but the Keychain can't be read any more, so nobody knows.
+        @Test("If the undo can't be checked, the message doesn't say what the Keychain holds", arguments: Entry.allCases)
+        private func undoNotChecked(before: Entry) async throws {
+            let situation = try await situation(.otherAccount)
+            let keychain = situation.device.keychain
+            let entry = "\(KeychainStore.service)|\(situation.backup.account.record.accountID)"
+            let data = try before.data()
+            keychain.items[entry] = data
+            keychain.onChange = { [unowned keychain] in if keychain.items[entry] == data { keychain.reading = .refused } }
+            situation.core.database?.writer.add(transactionObserver: CommitRefusal(), extent: .databaseLifetime)
+            let error = await #expect(throws: (any Error).self) { try await restore(situation, with: .password) }
+            #expect(keychain.items[entry] == data)
+            #expect(error as? AccountController.BackupRestoreError == .keychainStateUnknown)
+            #expect(error?.localizedDescription.contains("it now holds") == false)
+        }
+
         @Test("A Secret Key that is already here isn't written again")
         func keyAlreadyHere() async throws {
             let situation = try await situation(.sameAccount)

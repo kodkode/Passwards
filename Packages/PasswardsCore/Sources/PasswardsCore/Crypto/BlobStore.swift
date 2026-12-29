@@ -43,16 +43,16 @@ public struct SecretKeys: Sendable {
     public func entry(accountID: String) throws -> Data? {
         try blobs.load(service: KeychainStore.service, account: accountID)
     }
-    /// Puts back what `entry` returned earlier. Throws unless it is really there again.
-    public func reset(to entry: Data?, accountID: String) throws {
+    /// Puts back what `entry` returned earlier. Returns whether it is there again, and
+    /// throws if that can't be told. Only looking tells, not whether the change failed.
+    public func reset(to entry: Data?, accountID: String) throws -> Bool {
         if let entry {
-            try blobs.save(entry, service: KeychainStore.service, account: accountID)
+            try? blobs.save(entry, service: KeychainStore.service, account: accountID)
         } else {
-            delete(accountID: accountID) // doesn't tell whether it worked
+            delete(accountID: accountID)
         }
-        guard try self.entry(accountID: accountID) == entry else { throw NotReset() }
+        return try self.entry(accountID: accountID) == entry
     }
-    private struct NotReset: Error {}
     public static func key(in entry: Data) -> SecretKey? {
         SecretKey(parsing: String(decoding: entry, as: UTF8.self))
     }

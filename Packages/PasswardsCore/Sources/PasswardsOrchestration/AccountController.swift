@@ -779,6 +779,8 @@ public final class AccountController {
         case keychainUnreadable
         /// The vault here is as it was, but the Keychain has the backup's Secret Key.
         case keychainNotPutBack
+        /// The vault here is as it was, but nobody knows what the Keychain has.
+        case keychainStateUnknown
 
         public var errorDescription: String? {
             switch self {
@@ -786,6 +788,8 @@ public final class AccountController {
             case .keychainUnreadable: "The Keychain on this device couldn’t be read. Nothing was changed. Try again."
             case .keychainNotPutBack:
                 "The vault on this device wasn’t changed, but the Keychain couldn’t be put back as it was: it now holds this backup’s Secret Key. Try again."
+            case .keychainStateUnknown:
+                "The vault on this device wasn’t changed, but the Keychain can’t be read right now: it may hold this backup’s Secret Key or what was there before. Try again."
             }
         }
     }
@@ -918,9 +922,9 @@ public final class AccountController {
             var error = error
             if isKeyReplaced.withLock({ $0 }) {
                 do {
-                    try secretKeys.reset(to: entryBefore, accountID: accountToStore.id)
+                    if try !secretKeys.reset(to: entryBefore, accountID: accountToStore.id) { error = BackupRestoreError.keychainNotPutBack }
                 } catch _ {
-                    error = BackupRestoreError.keychainNotPutBack
+                    error = BackupRestoreError.keychainStateUnknown
                 }
             }
             await sync.start(database: database)
