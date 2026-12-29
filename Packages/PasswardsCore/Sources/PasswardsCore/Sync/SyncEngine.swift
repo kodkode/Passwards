@@ -51,7 +51,12 @@ public actor SyncEngine {
         var isUp: Bool { state.withLock { $0 } }
         func raise() { state.withLock { $0 = true } }
     }
-    private struct Stopped: Error {}
+    private struct Stopped: LocalizedError {
+        var errorDescription: String? { "Sync was stopped." }
+    }
+    /// Right before a request that changes iCloud directly. What goes through CKSyncEngine
+    /// is held back in `nextRecordZoneChangeBatch`.
+    func checkNotStopped() throws { if isStopped { throw Stopped() } }
     /// Sticky for this engine's lifetime: a conflict can't resolve by itself, so
     /// don't ask CloudKit again on every save. Relaunching or toggling sync retries.
     var hasAccountConflict = false

@@ -175,6 +175,9 @@ public struct BackupStore: Sendable {
     }
 
     private static func replaceRows(_ db: Database, account: AccountRecord, contents: BackupContents, passwordChanged: Bool) throws -> AccountRecord {
+        // Old records an unfinished replacement still has to remove from iCloud. The next
+        // `start()` decides whether that still holds for the account restored here.
+        let replacement = try Data.fetchOne(db, sql: "SELECT value FROM syncMeta WHERE key = ?", arguments: [SyncEngine.replacementKey])
         for table in ["itemVersion", "attachment", "item", "vault", "account", "tombstone", "accountKeyBackup", "syncMeta"] {
             try db.execute(sql: "DELETE FROM \(table)")
         }
@@ -182,6 +185,7 @@ public struct BackupStore: Sendable {
         try account.insert(db)
         if passwordChanged { try AppDatabase.markAccountLocallyChanged(db) }
         try AppDatabase.setSyncMetaValue(db, Data([1]), key: AppDatabase.touchIDOutdatedKey)
+        if let replacement { try AppDatabase.setSyncMetaValue(db, replacement, key: SyncEngine.replacementKey) }
 
         for vault in contents.vaults {
             var v = vault

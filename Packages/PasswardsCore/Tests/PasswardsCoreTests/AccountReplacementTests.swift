@@ -1,6 +1,7 @@
 import CloudKit
 import Foundation
 import GRDB
+import Synchronization
 import Testing
 @testable import PasswardsCore
 
@@ -9,11 +10,13 @@ import Testing
 struct AccountReplacementTests {
     /// Keeps the times itself, since only the real iCloud can set a record's date.
     private actor FakeCloud: ReplacementCloud {
-        enum Step { case fetch, save, list, delete }
+        enum Step: Sendable { case fetch, save, list, delete }
         var account: CKRecord?
         var others: [(id: CKRecord.ID, changed: Date?)] = []
         var log: [String] = []
         var failing: Step?
+        /// Called when a request has arrived, before its answer.
+        var onArrival: @Sendable (Step) async -> Void = { _ in }
         /// The save arrives, but the answer is lost.
         var losesAnswer = false
 
@@ -23,24 +26,35 @@ struct AccountReplacementTests {
         }
 
         func fail(at step: Step?, losesAnswer: Bool = false) { failing = step; self.losesAnswer = losesAnswer }
+        func whenArrived(_ action: @escaping @Sendable (Step) async -> Void) { onArrival = action }
         func put(_ record: CKRecord?) { account = record }
         func touchAccount(_ date: Date) { account = account.map { Dated($0, date) } }
         func add(_ id: CKRecord.ID, _ changed: Date?) { others.append((id, changed)) }
         private func check(_ step: Step) throws { if failing == step { throw CKError(.networkFailure) } }
 
-        func accountRecord() throws -> CKRecord? { try check(.fetch); return account.map { Dated($0, $0.modificationDate) } }
-        func save(_ record: CKRecord) throws -> CKRecord {
+        func accountRecord() async throws -> CKRecord? {
+            try check(.fetch)
+            await onArrival(.fetch)
+            return account.map { Dated($0, $0.modificationDate) }
+        }
+        func save(_ record: CKRecord) async throws -> CKRecord {
             try check(.save)
             log.append("save")
             account = Dated(record, .now)
+            await onArrival(.save)
             if losesAnswer { throw CKError(.networkFailure) }
             return account!
         }
-        func allRecords() throws -> [(id: CKRecord.ID, changed: Date?)] { try check(.list); return others }
-        func delete(_ ids: [CKRecord.ID]) throws {
+        func allRecords() async throws -> [(id: CKRecord.ID, changed: Date?)] {
+            try check(.list)
+            await onArrival(.list)
+            return others
+        }
+        func delete(_ ids: [CKRecord.ID]) async throws {
             try check(.delete)
             log.append("delete \(ids.count)")
             others.removeAll { ids.contains($0.id) }
+            await onArrival(.delete)
         }
     }
 
@@ -187,6 +201,90 @@ struct AccountReplacementTests {
             try await next.resumeReplacement()
             try await expectDone(s, next)
         }
+    }
+
+    /// Lists are asked for twice: before the overwrite, and before the old records go.
+    @Test("After a stop nothing more changes in iCloud, and a new engine finishes what was begun",
+          arguments: [(FakeCloud.Step.fetch, 1), (.list, 1), (.save, 1), (.list, 2), (.delete, 1), (.delete, 2)], [false, true])
+    private func stopped(during stop: (step: FakeCloud.Step, count: Int), isRestored: Bool) async throws {
+        let s = try await setUp(others: 450)
+        await halt(s)
+        let store = BackupStore(database: s.db, attachmentsDirectory: s.db.attachmentsDirectory)
+        let backup = try await store.collect()
+        let count = Mutex(0), logAtStop = Mutex<[String]?>(nil)
+        await s.cloud.whenArrived { [cloud = s.cloud, engine = s.engine] step in
+            guard step == stop.step, count.withLock({ $0 += 1; return $0 }) == stop.count else { return }
+            await engine.stop()
+            // The vault is replaced by a backup of the same account while iCloud still answers.
+            if isRestored { _ = try? await store.restore(account: backup.account, contents: backup.contents) }
+            let log = await cloud.log
+            logAtStop.withLock { $0 = log }
+        }
+        await #expect(throws: (any Error).self) { try await s.engine.replaceCloudAccount(s.theirs.record.accountID) }
+        let log = try #require(logAtStop.withLock { $0 })
+        #expect(await s.cloud.log == log)
+
+        let isBegun = log.contains("save")
+        #expect(try await s.engine.hasReplacement() == isBegun)
+        await s.cloud.whenArrived { _ in }
+        let next = engine(s.db, s.cloud)
+        try await next.resumeReplacement()
+        if isBegun {
+            try await expectDone(s, next)
+        } else {
+            #expect(await !next.verifyCloudAccount())
+            #expect(await s.cloud.log.isEmpty)
+            #expect(await s.cloud.others.count == 450)
+        }
+    }
+
+    /// Raises the stop sign as soon as the wish to replace the account is stored.
+    private final class StopOnceNoted: TransactionObserver {
+        let stopSign: SyncEngine.StopSign
+        init(_ engine: SyncEngine) { stopSign = engine.stopSign }
+        func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool { true }
+        func databaseDidChange(with event: DatabaseEvent) {}
+        func databaseDidRollback(_ db: Database) {}
+        func databaseDidCommit(_ db: Database) {
+            let isNoted = try? Bool.fetchOne(
+                db, sql: "SELECT EXISTS (SELECT 1 FROM syncMeta WHERE key = ?)", arguments: [SyncEngine.replacementKey])
+            if isNoted == true { stopSign.raise() }
+        }
+    }
+
+    @Test("A stop just before the overwrite prevents it")
+    func stoppedBeforeOverwrite() async throws {
+        let s = try await setUp()
+        await halt(s)
+        s.db.writer.add(transactionObserver: StopOnceNoted(s.engine), extent: .databaseLifetime)
+        await #expect(throws: (any Error).self) { try await s.engine.replaceCloudAccount(s.theirs.record.accountID) }
+        #expect(s.engine.stopSign.isUp)
+        #expect(await s.cloud.log.isEmpty)
+        let next = engine(s.db, s.cloud)
+        try await next.resumeReplacement()
+        #expect(try await !next.hasReplacement())
+        #expect(await !next.verifyCloudAccount())
+        #expect(await s.cloud.others.count == 3)
+    }
+
+    @Test("If the old account itself is restored in between, none of its records are deleted")
+    func otherAccountRestored() async throws {
+        let s = try await setUp()
+        await halt(s)
+        let otherDB = try AppDatabase.inMemory()
+        try await VaultRepository(database: otherDB, keyStore: KeyStore()).createInitialAccount(s.theirs.record)
+        let backup = try await BackupStore(database: otherDB, attachmentsDirectory: otherDB.attachmentsDirectory).collect()
+        await s.cloud.fail(at: .delete)
+        await #expect(throws: CKError.self) { try await s.engine.replaceCloudAccount(s.theirs.record.accountID) }
+        await s.cloud.fail(at: nil)
+        await s.engine.stop()
+        try await BackupStore(database: s.db, attachmentsDirectory: s.db.attachmentsDirectory)
+            .restore(account: backup.account, contents: backup.contents)
+        let next = engine(s.db, s.cloud)
+        await next.start()
+        #expect(await next.status == .accountConflict)
+        #expect(await s.cloud.others.count == 3)
+        #expect(try await !next.hasReplacement())
     }
 
     @Test("While it can't finish, sync doesn't start")

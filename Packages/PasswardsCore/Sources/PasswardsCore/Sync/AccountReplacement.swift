@@ -5,7 +5,8 @@ import Foundation
 protocol ReplacementCloud: Sendable {
     /// nil if there is none.
     func accountRecord() async throws -> CKRecord?
-    /// Fails if the record changed since it was fetched. Returns what iCloud holds now.
+    /// One request. Fails if the record changed since it was fetched. Returns what iCloud
+    /// holds now.
     func save(_ record: CKRecord) async throws -> CKRecord
     /// Every record in the zone, with iCloud's own time of its last change.
     func allRecords() async throws -> [(id: CKRecord.ID, changed: Date?)]
@@ -42,7 +43,7 @@ public enum ReplacementOutcome: Equatable, Sendable {
 /// a device halt with a conflict. Then the old account's records go, and only then does
 /// sync start. Everything is read before anything is changed, and what has to go is stored
 /// just before the overwrite, so a lost connection after it can't leave old records that
-/// would be taken for this account's.
+/// would be taken for this account's. A restore keeps that note for the same reason.
 extension SyncEngine {
     struct Replacement: Codable, Equatable {
         /// This device's account, and the old one's records.
@@ -89,6 +90,7 @@ extension SyncEngine {
         var replacement = Replacement(account: account.id, records: records)
         try await uploadEverythingAgain(newAccount: true)
         try await store(replacement)
+        try checkNotStopped()
         let saved = try await cloud.save(record)
         replacement.replacedAt = saved.modificationDate
         try await store(replacement)
@@ -131,6 +133,7 @@ extension SyncEngine {
                 return changed < replacedAt
             }.map(\.id)
             for start in stride(from: 0, to: old.count, by: 200) {
+                try checkNotStopped() // the next engine does the rest
                 try await cloud.delete(Array(old[start..<min(start + 200, old.count)]))
             }
             Self.log.info("replaced the account in iCloud, removed \(old.count) old records")
@@ -158,7 +161,6 @@ struct LiveReplacementCloud: ReplacementCloud {
     }
 
     func save(_ record: CKRecord) async throws -> CKRecord {
-        _ = try await database.save(CKRecordZone(zoneID: zoneID)) // does nothing if it's there
         let (saved, _) = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged)
         guard let result = saved[record.recordID] else { throw CKError(.internalError) }
         return try result.get()
