@@ -25,3 +25,11 @@ Possible fix: compare the entry with the backup's Secret Key too, and use `keych
 A form with a new password but no current one and no username can be the second page of a sign-up, a password reset, or a change of password on a site that doesn't ask for the old one. The page doesn't say which. The extension treats it like the second page of a sign-in: it uses the name sent on this site in the last 3 minutes, unless another website was visited before a password was sent. If the user starts to sign in as A, gives up, and then opens B's reset page on the same site in the same tab, A can be preselected.
 
 Possible fix: never preselect on such a form. Sign-ups and resets that ask for the name one page earlier would then lose it, and the user would have to choose or type it every time.
+
+## Browser extension: more than 50 logins for one website
+
+*Low severity: needs more than 50 saved logins for the same website. Found in the review of Phase 4 (2026-12-30).*
+
+For the save card, the app names at most 50 logins of the website (`BrowserLogins.candidates`), those with the username on the page first. The extension decides from that list alone. A login that isn't in it can't be chosen in the card or preselected, even if it was the one just filled. And if a name used earlier in the same sign-in belongs to such a login, the extension doesn't see the conflict, and can preselect the login with the name the page shows.
+
+Possible fix: let the answer say that the list isn't complete, and preselect nothing then; or let the extension send the filled login and the other names, so that the app always includes those.
