@@ -75,8 +75,8 @@ public struct BackupStore: Sendable {
     /// noted in the same transaction, or a crash right after it would let the first sync
     /// bring the older password back from iCloud.
     ///
-    /// `masterKey` tells which of two different copies of a file is the good one. Without it
-    /// that is the backup's.
+    /// `masterKey` tells whether the backup's copy of a file is a good one. Without it, that
+    /// is taken for granted.
     ///
     /// Returns the account as it was stored.
     @discardableResult
@@ -91,25 +91,28 @@ public struct BackupStore: Sendable {
         try FileManager.default.createDirectory(at: attachmentsDirectory, withIntermediateDirectories: true)
         try ensureDiskSpace(for: contents.attachmentFiles)
 
-        let stored = try await database.writer.writeWithoutTransaction { db in
-            var before: [URL: Data?] = [:]
+        let (stored, replaced) = try await database.writer.writeWithoutTransaction { db in
+            var written: [WrittenFile] = []
             do {
                 var stored: AccountRecord?
                 try db.inTransaction(.immediate) {
-                    try putFiles(of: contents, masterKey: masterKey, before: &before)
+                    try putFiles(of: contents, masterKey: masterKey, written: &written)
                     stored = try Self.replaceRows(db, account: account, contents: contents, passwordChanged: passwordChanged)
                     return .commit
                 }
                 guard let stored else { throw StoreError.noAccount }
-                return stored
+                return (stored, written.compactMap(\.before))
             } catch {
-                for (url, data) in before {
-                    if let data { try? data.write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
+                for file in written {
+                    // In one step, so a good copy is in place at any moment.
+                    if let before = file.before { rename(before.path, file.url.path) }
+                    try? FileManager.default.removeItem(at: file.before ?? file.url)
                 }
                 throw error
             }
         }
 
+        for file in replaced { try? FileManager.default.removeItem(at: file) }
         // Until the write-ahead log is on the disk for good, a power failure could undo the
         // commit, and the old vault would need its files. If it can't be written now
         // (somebody is reading), `collectGarbage` removes them at a later launch.
@@ -121,24 +124,48 @@ public struct BackupStore: Sendable {
         return stored
     }
 
-    /// Writes the files that are missing here or damaged. `before` gets what was there.
+    private struct WrittenFile {
+        let url: URL
+        /// Where the file that was there is until the vault is replaced; nil if there was none.
+        var before: URL?
+    }
+
+    /// Writes the files that are missing here or damaged, and notes them in `written`.
     ///
     /// An attachment is encrypted once, under an ID and an item key of its own that never
-    /// change. So if the copy here isn't the backup's, one of the two is damaged. A good
-    /// one here always stays: it may be the only one, and until the commit the vault that
-    /// is here needs it.
-    private func putFiles(of contents: BackupContents, masterKey: SymmetricKey?, before: inout [URL: Data?]) throws {
+    /// change. So if the backup's copy opens, it is the right one, also for the vault that is
+    /// here now, and one here that differs is damaged. If the backup's doesn't open, the one
+    /// here stays, whatever it is.
+    ///
+    /// The one here may be unreadable, which isn't the same as missing. It is kept by a
+    /// second link to it, for which its contents don't matter. The link is named like an
+    /// attachment, so after a crash `collectGarbage` removes it.
+    private func putFiles(of contents: BackupContents, masterKey: SymmetricKey?, written: inout [WrittenFile]) throws {
         for (id, data) in contents.attachmentFiles {
             let url = attachmentsDirectory.appendingPathComponent(id)
-            let current = try? Data(contentsOf: url)
-            if let current, current == data || Self.opens(current, attachment: id, of: contents, masterKey) { continue }
-            try data.write(to: url, options: .atomic)
-            before.updateValue(current, forKey: url)
+            do {
+                if try Data(contentsOf: url) == data { continue }
+            } catch CocoaError.fileReadNoSuchFile {
+                try data.write(to: url, options: .atomic)
+                written.append(WrittenFile(url: url))
+                continue
+            } catch {} // unreadable
+            guard Self.opens(data, attachment: id, of: contents, masterKey) else { continue }
+            let before = attachmentsDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.linkItem(at: url, to: before)
+            written.append(WrittenFile(url: url, before: before))
+            // Moved there, because writing to `url` would take over permissions that may be
+            // what makes the old one unreadable.
+            let new = attachmentsDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: new) } // gone if all went well
+            try data.write(to: new)
+            guard rename(new.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
         }
     }
 
     private static func opens(_ file: Data, attachment id: String, of contents: BackupContents, _ masterKey: SymmetricKey?) -> Bool {
-        guard let masterKey, let itemID = contents.attachments.first(where: { $0.id == id })?.itemId,
+        guard let masterKey else { return true }
+        guard let itemID = contents.attachments.first(where: { $0.id == id })?.itemId,
               let item = contents.items.first(where: { $0.id == itemID }),
               let vault = contents.vaults.first(where: { $0.id == item.vaultId }),
               let vaultKey = try? EncryptedBlob.unwrapKey(vault.encVaultKey, under: masterKey, aad: "vault:\(vault.id)"),

@@ -441,6 +441,58 @@ extension TouchIDDueTests {
             #expect(restored > 0)
         }
 
+        private enum Mode { static let unreadable = 0, normal = 0o600 }
+        private func set(_ mode: Int, _ url: URL) throws {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+        }
+
+        /// As a full disk can do, after everything has been written.
+        private final class CommitRefusal: TransactionObserver, @unchecked Sendable {
+            struct Refused: Error {}
+            func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool { true }
+            func databaseDidChange(with event: DatabaseEvent) {}
+            func databaseWillCommit() throws { throw Refused() }
+            func databaseDidCommit(_ db: Database) {}
+            func databaseDidRollback(_ db: Database) {}
+        }
+
+        @Test("If the commit fails, the files are as they were, also one that can't be read", arguments: [false, true], [false, true])
+        func commitRefused(isUnreadable: Bool, isDamaged: Bool) async throws {
+            let (situation, url, inBackup) = try await situationWithFile()
+            let bytes = isDamaged ? Data("damaged".utf8) : inBackup
+            try bytes.write(to: url)
+            if isUnreadable { try set(Mode.unreadable, url) }
+            defer { try? set(Mode.normal, url) }
+            let names = try FileManager.default.contentsOfDirectory(atPath: situation.device.files.path).sorted()
+            let refusal = CommitRefusal()
+            situation.core.database?.writer.add(transactionObserver: refusal, extent: .databaseLifetime)
+            await #expect(throws: (any Error).self) { try await restore(situation, with: .password) }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: situation.device.files.path).sorted() == names)
+            #expect(FileManager.default.isReadableFile(atPath: url.path) != isUnreadable)
+            try set(Mode.normal, url)
+            #expect(try Data(contentsOf: url) == bytes)
+
+            situation.core.database?.writer.remove(transactionObserver: refusal)
+            if isUnreadable { try set(Mode.unreadable, url) }
+            try await restore(situation, with: .password)
+            #expect(try await contents(of: situation.core) == ["saved"])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: situation.device.files.path) == [url.lastPathComponent])
+        }
+
+        @Test("A damaged file in the backup doesn't replace one that can't be read now")
+        func damagedFileInBackupAndUnreadable() async throws {
+            let (situation, url, inBackup) = try await situationWithFile()
+            try Data("damaged".utf8).write(to: url)
+            let damaged = try await situation.core.makeBackupData()
+            try inBackup.write(to: url)
+            try set(Mode.unreadable, url)
+            defer { try? set(Mode.normal, url) }
+            try await situation.core.restoreBackup(
+                fileData: damaged, password: "old-password", typedSecretKey: situation.backup.account.secretKey.formatted)
+            try set(Mode.normal, url)
+            #expect(try await contents(of: situation.core) == ["saved", "later"])
+        }
+
         /// The other way round: the only good copy is the one that is here.
         @Test("A damaged file in the backup doesn't replace a good one")
         func damagedFileInBackup() async throws {
