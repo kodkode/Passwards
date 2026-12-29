@@ -218,6 +218,8 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-30 | 00:41 IST | swift test (full suite), Mac and iOS Debug builds, node --test | ✅ 498 + 176 passed, extension 65/65, both builds succeeded | Final code of PW-07B, PW-06B and PW-06C. Not run: the tests that click and type in the real apps, because they take the keyboard focus. |
 | 2026-12-30 | 00:58–01:01 IST | node --test, headless Chromium with the real extension and a made-up app | ✅ 72/72 after the fix, 3 of 3 scenarios | PW-06D (stale name from step one) and the sign-in that turns into a change-password form on the same page. 4 new tests failed on the reviewed code (8b940fe). 24 deliberate breaks noticed. |
 | 2026-12-30 | 01:00 IST | swift test (full suite), Mac and iOS Debug builds | ✅ 498 + 176 passed, both builds succeeded | After PW-06D; only an extension test was added afterwards. Not run: the tests that click and type in the real apps, because they take the keyboard focus. |
+| 2026-12-30 | 01:08–01:15 IST | node --test, headless Chromium with the real extension and a made-up app | ✅ 79/79 after the fix, all scenarios right | PW-06E (a login filled after another sign-in; a name rewritten by the site). 6 new tests failed on the reviewed code (45b7291). 30 deliberate breaks noticed. One headless scenario was reported wrong at first, because the script had picked the other login; repeated with the picked login checked. |
+| 2026-12-30 | 01:13–01:14 IST | swift test (full suite), Mac and iOS Debug builds | ✅ 498 + 176 passed, both builds succeeded | Final code of PW-06E. Not run: the tests that click and type in the real apps, because they take the keyboard focus. |
 
 <!--
 To add a row, copy the line below and fill it in:
