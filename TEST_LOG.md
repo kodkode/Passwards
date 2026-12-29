@@ -206,6 +206,8 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-29 | 23:18 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 487 + 154 tests, both builds | PW-03A: the clean-up after a restore leaves a file that is just being added. New attachment files now appear only together with their row. The new tests failed before. |
 | 2026-12-29 | 23:21 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 490 + 154 tests, both builds | PW-03B: replacing the other account in iCloud ends with the stop, and the next engine finishes it, also after a restore. The new tests failed before. |
 | 2026-12-29 | 23:25 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 490 + 157 tests, both builds | PW-03C: a restore changes the Keychain only as its last step before the commit, and says so if that can't be undone. The new tests failed before. Codex's 4 tests pass unchanged; restore, sync-stop, replacement and attachment tests 10 times in a row without a failure. |
+| 2026-12-29 | 23:37 IST | `swift test`, Codex's 2 new tests for phase 3.2 at `91ec15d` | ❌ late record failed, as reported | An old record uploaded just before the overwrite stays if sync stops before the answer (PW-03B). The other test passes and shows the wrong message (PW-03C). |
+| 2026-12-29 | 23:40 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 492 + 157 tests, both builds | PW-03B: the time of the overwrite is kept even if sync stopped before the answer. The new test failed before. |
 
 <!--
 To add a row, copy the line below and fill it in:

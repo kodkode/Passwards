@@ -87,13 +87,12 @@ extension SyncEngine {
         // The old account's recovery code must not stay behind.
         record["recoveryBlob"] = account.recoveryBlob
         record["encRecoveryCode"] = account.encRecoveryCode
-        var replacement = Replacement(account: account.id, records: records)
+        let replacement = Replacement(account: account.id, records: records), note = try JSONEncoder().encode(replacement)
         try await uploadEverythingAgain(newAccount: true)
-        try await store(replacement)
+        try await database.setSyncMetaValue(note, key: Self.replacementKey)
         try checkNotStopped()
         let saved = try await cloud.save(record)
-        replacement.replacedAt = saved.modificationDate
-        try await store(replacement)
+        try await addTime(saved.modificationDate, of: replacement, to: note)
         await noteAccountSynced(saved)
         try await removeOldRecords()
         return .replaced
@@ -142,8 +141,16 @@ extension SyncEngine {
         hasAccountConflict = false
     }
 
-    private func store(_ replacement: Replacement) async throws {
-        try await database.setSyncMetaValue(JSONEncoder().encode(replacement), key: Self.replacementKey)
+    /// Nothing else tells this time later, so it is kept even if the engine was stopped
+    /// before the answer came: the only change that doesn't ask for the stop. The vault may
+    /// have been replaced since, but a restore keeps the note, and no other one is changed.
+    private func addTime(_ time: Date?, of replacement: Replacement, to note: Data) async throws {
+        var replacement = replacement
+        replacement.replacedAt = time
+        let dated = try JSONEncoder().encode(replacement)
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE syncMeta SET value = ? WHERE key = ? AND value = ?", arguments: [dated, Self.replacementKey, note])
+        }
     }
 }
 

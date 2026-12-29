@@ -47,8 +47,9 @@ struct AccountReplacementTests {
         }
         func allRecords() async throws -> [(id: CKRecord.ID, changed: Date?)] {
             try check(.list)
+            let listed = others // what comes from now on isn't in the answer
             await onArrival(.list)
-            return others
+            return listed
         }
         func delete(_ ids: [CKRecord.ID]) async throws {
             try check(.delete)
@@ -236,6 +237,48 @@ struct AccountReplacementTests {
             #expect(await s.cloud.log.isEmpty)
             #expect(await s.cloud.others.count == 450)
         }
+    }
+
+    @Test("What an old device uploaded between the list and the overwrite goes, also if the stop comes before the answer",
+          arguments: [false, true], [false, true])
+    func lateRecordAndStop(isStopped: Bool, isRestored: Bool) async throws {
+        let s = try await setUp()
+        await halt(s)
+        let store = BackupStore(database: s.db, attachmentsDirectory: s.db.attachmentsDirectory)
+        let backup = try await store.collect(), late = id("item-late"), new = id("item-new"), isListed = Mutex(false)
+        await s.cloud.whenArrived { [cloud = s.cloud, engine = s.engine] step in
+            if step == .list, isListed.withLock({ defer { $0 = true }; return !$0 }) {
+                await cloud.add(late, .now)
+                try? await Task.sleep(for: .milliseconds(5))
+            } else if step == .save, isStopped {
+                await engine.stop()
+                if isRestored { _ = try? await store.restore(account: backup.account, contents: backup.contents) }
+                await cloud.add(new, .now.addingTimeInterval(5)) // from another device with this account
+            }
+        }
+        let outcome = try? await s.engine.replaceCloudAccount(s.theirs.record.accountID)
+        #expect((outcome == nil) == isStopped)
+        await s.cloud.whenArrived { _ in }
+        let next = engine(s.db, s.cloud)
+        try await next.resumeReplacement()
+        #expect(await s.cloud.others.map(\.id) == (isStopped ? [new] : []))
+        #expect(try await !next.hasReplacement())
+    }
+
+    /// The next engine may be done with it, or the user may have asked for another one.
+    @Test("An answer that comes after the stop changes only the note it belongs to", arguments: [false, true])
+    func lateAnswer(hasAnother: Bool) async throws {
+        let s = try await setUp()
+        await halt(s)
+        let another = hasAnother ? try JSONEncoder().encode(SyncEngine.Replacement(account: "another", records: [])) : nil
+        await s.cloud.whenArrived { [db = s.db, engine = s.engine] step in
+            guard step == .save else { return }
+            await engine.stop()
+            try? await db.removeSyncMetaValues(keys: [SyncEngine.replacementKey])
+            if let another { try? await db.setSyncMetaValue(another, key: SyncEngine.replacementKey) }
+        }
+        _ = try? await s.engine.replaceCloudAccount(s.theirs.record.accountID)
+        #expect(try await s.db.syncMetaValue(key: SyncEngine.replacementKey) == another)
     }
 
     /// Raises the stop sign as soon as the wish to replace the account is stored.
