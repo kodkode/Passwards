@@ -72,7 +72,11 @@ public struct BackupStore: Sendable {
     /// files, garbage-collected later); a crash during/after step 3 still leaves
     /// every restored row's ciphertext already on disk — never a row pointing at
     /// a missing file.
-    public func restore(account: AccountRecord, contents: BackupContents) async throws {
+    ///
+    /// `passwordChanged`: `account` has a password that was chosen just now. That is
+    /// noted in the same transaction, or a crash right after it would let the first sync
+    /// bring the older password back from iCloud.
+    public func restore(account: AccountRecord, contents: BackupContents, passwordChanged: Bool = false) async throws {
         // The IDs become file names, and a crafted backup could name a path elsewhere.
         let attachmentIDs = Set(contents.attachments.map(\.id))
         guard attachmentIDs.allSatisfy({ UUID(uuidString: $0) != nil }), attachmentIDs.isSuperset(of: contents.attachmentFiles.keys) else {
@@ -91,6 +95,7 @@ public struct BackupStore: Sendable {
             }
 
             try account.insert(db)
+            if passwordChanged { try AppDatabase.markAccountLocallyChanged(db) }
 
             for vault in contents.vaults {
                 var v = vault

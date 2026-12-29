@@ -135,6 +135,7 @@ Every DB column and CKRecord field with item or vault data is AES-256-GCM cipher
 **Backup** (`PasswardsCore/Backup/`): one `.pwbackup` file = a readable header (the account record) + the whole vault sealed under the master key. Opening reuses `AccountCrypto.unlock`/`recover`; no new crypto. A recovery code opens any backup made with it, even after it is replaced, so `encode(includeRecovery:)` can leave it out.
 - `BackupStore.restore` writes attachment files *first*, then in ONE transaction clears every table **including `syncMeta`** and inserts everything as pending, then removes leftover files.
 - Clearing `syncMeta` forces a full fetch; with the old token, synced items the backup lacks would **silently disappear**. So the live engine must be stopped first, and `SyncController.stop()` must really tear it down (keep `engine` in a local before setting nil, then await its `stop()`), or it writes the old token back.
+- A password chosen during a restore is marked `accountLocallyChanged` in that same transaction (`restore(…, passwordChanged:)`), or a crash would let iCloud bring the old one back.
 - Restore resets Touch ID; the app then offers to turn it on again.
 - `makeBackup` also names the items whose attached file isn't in the backup.
 
@@ -256,7 +257,7 @@ iOS 18, iPhone only, bundle id `com.michael.passwards`, default MainActor isolat
 
 ## Testing conventions
 
-Swift Testing (`@Test`/`#expect`), not XCTest. Crypto and TOTP changes must keep the published test vectors green. `TestEnvironment.make()` (`StorageTests`) builds an unlocked in-memory vault; reuse it. Importers run against inline fixtures, HIBP against recorded responses, never live calls. **Never write a test that touches `…/Application Support/2Password/`**: that is the owner's real vault.
+Swift Testing (`@Test`/`#expect`), not XCTest. Crypto and TOTP changes must keep the published test vectors green. `TestEnvironment.make()` (`StorageTests`) builds an unlocked in-memory vault; reuse it. Importers run against inline fixtures, HIBP against recorded responses, never live calls. A test that needs a whole `AccountController` starts it on a `TestDevice` (`RestoreTests`), with its own folder, Keychain and Touch ID; never call its `eraseVaultAndRestartOnboarding` or `signOut`, which still delete the real folder. **Never write a test that touches `…/Application Support/2Password/`**: that is the owner's real vault.
 
 **`TEST_LOG.md`** is the owner's record of test runs. **Append a dated row to its run log after each `swift test` / `xcodebuild` run**, until the app ships.
 

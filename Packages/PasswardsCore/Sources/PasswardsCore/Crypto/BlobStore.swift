@@ -19,3 +19,23 @@ public struct KeychainBlobs: BlobStore {
         KeychainStore.deleteBlob(service: service, account: account)
     }
 }
+
+/// The Secret Keys on this device, the same entries as in `KeychainStore`.
+public struct SecretKeys: Sendable {
+    let blobs: any BlobStore
+
+    public init(blobs: any BlobStore = KeychainBlobs()) {
+        self.blobs = blobs
+    }
+
+    public func save(_ key: SecretKey, accountID: String) throws {
+        try blobs.save(Data(key.formatted.utf8), service: KeychainStore.service, account: accountID)
+    }
+    public func load(accountID: String) -> SecretKey? {
+        blobs.load(service: KeychainStore.service, account: accountID)
+            .flatMap { SecretKey(parsing: String(decoding: $0, as: UTF8.self)) }
+    }
+    public func delete(accountID: String) {
+        blobs.delete(service: KeychainStore.service, account: accountID)
+    }
+}

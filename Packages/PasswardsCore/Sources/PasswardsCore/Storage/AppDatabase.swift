@@ -216,10 +216,6 @@ public struct AppDatabase: Sendable {
         try setSyncMetaValue(db, Data([1]), key: accountLocallyChangedKey)
     }
 
-    public func markAccountLocallyChanged() async throws {
-        try await writer.write { try Self.markAccountLocallyChanged($0) }
-    }
-
     public func hasUnsentChanges() async throws -> Bool {
         try await writer.read { db in
             try Bool.fetchOne(db, sql: """

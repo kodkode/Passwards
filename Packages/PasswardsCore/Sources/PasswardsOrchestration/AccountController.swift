@@ -156,6 +156,8 @@ public final class AccountController {
     private let previewDirectory: URL
     private let remoteAccountLookup: RemoteAccountLookup
     private let biometrics: TouchIDUnlock
+    private let secretKeys: SecretKeys
+    private let openDatabase: () throws -> AppDatabase
     private let secureSettings: SecureSettings?
 
     public typealias RemoteAccountLookup = @MainActor () async throws -> AccountCrypto.AccountKeyRecord?
@@ -173,7 +175,9 @@ public final class AccountController {
         previewDirectory: URL = AccountController.previewTempDirectory,
         remoteAccountLookup: @escaping RemoteAccountLookup = { try await SyncController.fetchRemoteAccount() },
         biometrics: TouchIDUnlock = BiometricUnlock.shared,
-        secureSettings: SecureSettings? = nil
+        secureSettings: SecureSettings? = nil,
+        secretKeys: SecretKeys = SecretKeys(),
+        openDatabase: (() throws -> AppDatabase)? = nil
     ) {
         self.sync = sync
         self.autoLock = autoLock
@@ -183,6 +187,8 @@ public final class AccountController {
         self.remoteAccountLookup = remoteAccountLookup
         self.biometrics = biometrics
         self.secureSettings = secureSettings
+        self.secretKeys = secretKeys
+        self.openDatabase = openDatabase ?? { try AppDatabase.open(appGroupIdentifier: appGroupIdentifier) }
         secureSettings?.onRestored = { [weak self] in self?.noteRestored($0) }
         sync.afterSync = { [weak self] in
             self?.removeDroppedAttachments()
@@ -219,7 +225,7 @@ public final class AccountController {
     /// opened cleanly and genuinely holds no account.
     public func openVaultAndRoute() async {
         do {
-            let db = try AppDatabase.open(appGroupIdentifier: appGroupIdentifier)
+            let db = try openDatabase()
             database = db
             vaultRepository = VaultRepository(database: db, keyStore: keyStore)
             itemRepository = ItemRepository(database: db, keyStore: keyStore)
@@ -227,7 +233,7 @@ public final class AccountController {
             editorDrafts.attach(DraftStore(database: db, keyStore: keyStore))
             if let existing = try await vaultRepository?.account() {
                 account = existing
-                needsSecretKeyEntry = KeychainStore.loadSecretKey(accountID: existing.id) == nil
+                needsSecretKeyEntry = secretKeys.load(accountID: existing.id) == nil
                 bootstrapError = nil
                 biometricAutoPrompted = false
                 phase = .locked
@@ -290,7 +296,7 @@ public final class AccountController {
         guard phase == .onboarding else { return }
         biometrics.disable()
         secureSettings?.forget(accountID: accountID)
-        KeychainStore.deleteSecretKey(accountID: accountID)
+        secretKeys.delete(accountID: accountID)
         UserDefaults.standard.removeObject(forKey: SettingsKeys.lastPasswordUnlock)
     }
 
@@ -356,7 +362,7 @@ public final class AccountController {
         // The Keychain outlives an erased or removed vault, and Touch ID set up for
         // that one would unlock this one with the wrong key.
         biometrics.disable()
-        try KeychainStore.saveSecretKey(new.secretKey, accountID: new.record.accountID)
+        try secretKeys.save(new.secretKey, accountID: new.record.accountID)
         try await vaultRepository.createInitialAccount(new.record)
         await setMasterKey(new.masterKey, accountID: new.record.accountID)
         try await vaultRepository.createVault(attributes: VaultAttributes(name: "Personal", symbolName: "person.fill", colorToken: "blue"))
@@ -393,7 +399,7 @@ public final class AccountController {
             throw UnlockError.wrongCredentials
         }
         biometrics.disable() // may be left from a previous vault, as in `createAccount`
-        try KeychainStore.saveSecretKey(secretKey, accountID: remote.accountID)
+        try secretKeys.save(secretKey, accountID: remote.accountID)
         try await vaultRepository?.saveAccount(remote)
         account = try await vaultRepository?.account()
         await setMasterKey(masterKey.key, accountID: remote.accountID)
@@ -523,7 +529,7 @@ public final class AccountController {
         if let typed = typedSecretKey, !typed.isEmpty {
             guard let parsed = SecretKey(parsing: typed) else { throw UnlockError.invalidSecretKeyFormat }
             secretKey = parsed
-        } else if let stored = KeychainStore.loadSecretKey(accountID: account.id) {
+        } else if let stored = secretKeys.load(accountID: account.id) {
             secretKey = stored
         } else {
             needsSecretKeyEntry = true
@@ -544,7 +550,7 @@ public final class AccountController {
 
         // Successful manual unlock with a typed key: persist it again.
         if typedSecretKey != nil {
-            try? KeychainStore.saveSecretKey(secretKey, accountID: account.id)
+            try? secretKeys.save(secretKey, accountID: account.id)
             needsSecretKeyEntry = false
         }
         await setMasterKey(masterKey.key, accountID: account.id)
@@ -565,7 +571,7 @@ public final class AccountController {
         await refreshAccount()
         guard let account, let vaultRepository else { throw PasswordChangeError.notUnlocked }
         guard let masterKey = await keyStore.masterKey else { throw PasswordChangeError.notUnlocked }
-        guard let secretKey = KeychainStore.loadSecretKey(accountID: account.id) else {
+        guard let secretKey = secretKeys.load(accountID: account.id) else {
             throw UnlockError.missingSecretKey
         }
         let record = account.keyRecord
@@ -594,7 +600,7 @@ public final class AccountController {
     /// used to gate revealing the Secret Key / re-saving the Emergency Kit.
     public func verifyAccountPassword(_ password: String) async -> Bool {
         await refreshAccount()
-        guard let account, let secretKey = KeychainStore.loadSecretKey(accountID: account.id) else { return false }
+        guard let account, let secretKey = secretKeys.load(accountID: account.id) else { return false }
         let record = account.keyRecord
         return await Task.detached(priority: .userInitiated) {
             (try? AccountCrypto.unlock(record: record, password: password, secretKey: secretKey)) != nil
@@ -639,7 +645,7 @@ public final class AccountController {
         await refreshAccount()
         guard let account else { throw RecoveryError.notUnlocked }
         guard let masterKey = await keyStore.masterKey else { throw RecoveryError.notUnlocked }
-        guard let secretKey = KeychainStore.loadSecretKey(accountID: account.id) else {
+        guard let secretKey = secretKeys.load(accountID: account.id) else {
             throw UnlockError.missingSecretKey
         }
         let session = lockCount
@@ -729,7 +735,7 @@ public final class AccountController {
 
         // Persist the recovered Secret Key and set the new password (re-wraps the
         // master key under the new AUK; recovery material carries through).
-        try KeychainStore.saveSecretKey(recovered.secretKey, accountID: accountID)
+        try secretKeys.save(recovered.secretKey, accountID: accountID)
         let masterBox = recovered.masterKey
         let secretKey = recovered.secretKey
         let newRecord = try await Task.detached(priority: .userInitiated) {
@@ -874,16 +880,13 @@ public final class AccountController {
         await sync.stop()
         let store = BackupStore(database: database, attachmentsDirectory: attachmentStore.directory)
         do {
-            try await store.restore(account: accountToStore, contents: contents)
+            try await store.restore(account: accountToStore, contents: contents, passwordChanged: passwordChanged)
         } catch {
             await sync.start(database: database) // the vault is as it was
             throw error
         }
         await editorDrafts.clear() // one from the replaced vault, if it was written meanwhile
-        // Restore wiped the sync state; without this mark the first sync would
-        // replace the password just chosen with the server's older one.
-        if passwordChanged { try await database.markAccountLocallyChanged() }
-        try KeychainStore.saveSecretKey(secretKey, accountID: accountToStore.id)
+        try secretKeys.save(secretKey, accountID: accountToStore.id)
         // Biometrics' per-device Secure-Enclave wrap may no longer match the
         // restored master key, so reset it; the user can re-enroll while unlocked.
         biometrics.disable()
