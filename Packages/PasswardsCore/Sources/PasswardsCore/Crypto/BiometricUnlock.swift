@@ -120,7 +120,7 @@ public struct TouchIDUnlock: Sendable {
     }
 
     private func save(_ data: Data, _ slot: Slot) throws { try blobs.save(data, service: Self.service, account: slot.rawValue) }
-    private func load(_ slot: Slot) -> Data? { blobs.load(service: Self.service, account: slot.rawValue) }
+    private func load(_ slot: Slot) -> Data? { try? blobs.load(service: Self.service, account: slot.rawValue) }
     private func delete(_ slot: Slot) { blobs.delete(service: Self.service, account: slot.rawValue) }
 }
 

@@ -8,11 +8,14 @@ import GRDB
 /// `launch` starts the app on it, `copy` is what a crash at that moment would leave.
 @MainActor
 final class TestDevice {
-    /// Can refuse to save, and tells about every change.
+    /// Can refuse to save and to read, and tells about every change.
     final class Keychain: BlobStore, @unchecked Sendable {
         struct Refused: Error {}
         var items: [String: Data] = [:]
         var refusesToSave = false
+        /// As the real one can, for example while the Mac is locked.
+        var reading = Reading.works
+        enum Reading { case works, refused, looksEmpty }
         var onChange: () -> Void = {}
 
         func save(_ data: Data, service: String, account: String) throws {
@@ -20,7 +23,10 @@ final class TestDevice {
             items["\(service)|\(account)"] = data
             onChange()
         }
-        func load(service: String, account: String) -> Data? { items["\(service)|\(account)"] }
+        func load(service: String, account: String) throws -> Data? {
+            if reading == .refused { throw Refused() }
+            return reading == .works ? items["\(service)|\(account)"] : nil
+        }
         func delete(service: String, account: String) {
             guard items.removeValue(forKey: "\(service)|\(account)") != nil else { return }
             onChange()

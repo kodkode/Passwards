@@ -772,9 +772,14 @@ public final class AccountController {
 
     // MARK: Encrypted backup
 
-    public enum BackupRestoreError: Error {
+    public enum BackupRestoreError: LocalizedError {
         case notUnlocked
         case wrongCredentials
+        case keychainUnreadable
+
+        public var errorDescription: String? {
+            self == .keychainUnreadable ? "The Keychain on this device couldn’t be read. Nothing was changed. Try again." : nil
+        }
     }
 
     /// Produces an encrypted `.pwbackup` of the whole vault, sealed under the
@@ -870,6 +875,11 @@ public final class AccountController {
 
     private func applyRestore(accountToStore: AccountRecord, contents: BackupContents, masterKey: SymmetricKey, secretKey: SecretKey, session: Int, passwordChanged: Bool = false) async throws {
         guard let database, let attachmentStore else { throw BackupRestoreError.notUnlocked }
+        // Before anything is changed: if this can't be read, a failed restore couldn't put
+        // it back.
+        let entryBefore: Data?
+        do { entryBefore = try secretKeys.entry(accountID: accountToStore.id) } catch { throw BackupRestoreError.keychainUnreadable }
+        var isKeySaved = false
         // Tear down any running sync engine first, and AWAIT it so the old engine
         // is fully released before we wipe its state token. `restore` clears the
         // persisted CKSyncEngine token, but a live engine keeps its token in memory
@@ -880,21 +890,25 @@ public final class AccountController {
         // `start()` then recreates the engine for a full fetch+reconcile.
         await sync.stop()
         let store = BackupStore(database: database, attachmentsDirectory: attachmentStore.directory)
-        let keyBefore = secretKeys.load(accountID: accountToStore.id)
         let stored: AccountRecord
         do {
             // First, because it can fail, and the restored vault can't be opened without
             // it. An account never changes its Secret Key, so this is right for the vault
             // that is here now, too, if it has the same account.
-            if keyBefore != secretKey { try secretKeys.save(secretKey, accountID: accountToStore.id) }
+            if entryBefore.flatMap(SecretKeys.key) != secretKey {
+                try secretKeys.save(secretKey, accountID: accountToStore.id)
+                isKeySaved = true
+            }
             stored = try await store.restore(
                 account: accountToStore, contents: contents, masterKey: masterKey, passwordChanged: passwordChanged)
         } catch {
-            // The vault is as it was.
-            if let keyBefore {
-                if keyBefore != secretKey { try? secretKeys.save(keyBefore, accountID: accountToStore.id) }
-            } else if accountToStore.id != account?.id {
-                secretKeys.delete(accountID: accountToStore.id)
+            // The vault is as it was. Only what this restore saved is undone.
+            if isKeySaved {
+                if let entryBefore {
+                    try? secretKeys.putBack(entryBefore, accountID: accountToStore.id)
+                } else if accountToStore.id != account?.id {
+                    secretKeys.delete(accountID: accountToStore.id)
+                }
             }
             await sync.start(database: database)
             throw error

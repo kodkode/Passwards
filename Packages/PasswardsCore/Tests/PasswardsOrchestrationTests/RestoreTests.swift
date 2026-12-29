@@ -324,6 +324,46 @@ extension TouchIDDueTests {
             #expect(keys.load(accountID: id) == (target == .sameAccount ? situation.backup.account.secretKey : another))
         }
 
+        // MARK: A Keychain that can't be read (PW-03C)
+
+        @Test("A Secret Key that can't be read isn't taken for a missing one", arguments: [Target.sameAccount, .newDevice], [
+            (TestDevice.Keychain.Reading.refused, false), (.refused, true), (.looksEmpty, true),
+        ])
+        func unreadableKeychain(target: Target, problem: (reading: TestDevice.Keychain.Reading, refusesToSave: Bool)) async throws {
+            let situation = try await situation(target)
+            let keychain = situation.device.keychain, core = situation.core
+            let entry = "\(KeychainStore.service)|\(situation.backup.account.record.accountID)"
+            // On a new device it can be from an account that was here before.
+            if target == .newDevice { keychain.items[entry] = Data(situation.backup.account.secretKey.formatted.utf8) }
+            let (items, phase, isSyncing) = (keychain.items, core.phase, core.sync.isStarted)
+            let files = try FileManager.default.contentsOfDirectory(atPath: situation.device.files.path).sorted()
+            (keychain.reading, keychain.refusesToSave) = problem
+
+            let error = await #expect(throws: (any Error).self) { try await restore(situation, with: .password) }
+
+            #expect((error as? AccountController.BackupRestoreError == .keychainUnreadable) == (problem.reading == .refused))
+            #expect(keychain.items == items)
+            #expect(core.phase == phase && core.account?.id == situation.accountID)
+            #expect(core.sync.isStarted || !isSyncing)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: situation.device.files.path).sorted() == files)
+            #expect(try await core.database?.writer.read { try ItemRecord.fetchCount($0) } == situation.titles.count)
+            (keychain.reading, keychain.refusesToSave) = (.works, false)
+            try await restore(situation, with: .password)
+            #expect(try await expectOneWholeVault(situation, .password, on: situation.device, "second try"))
+        }
+
+        @Test("A failed restore puts back an entry that isn't a valid Secret Key as it was")
+        func invalidEntry() async throws {
+            let situation = try await situation(.newDevice)
+            let entry = "\(KeychainStore.service)|\(situation.backup.account.record.accountID)"
+            situation.device.keychain.items[entry] = Data("written by a later version".utf8)
+            try await situation.core.database?.writer.write {
+                try $0.execute(sql: "CREATE TRIGGER full BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT, 'full'); END")
+            }
+            await #expect(throws: (any Error).self) { try await restore(situation, with: .password) }
+            #expect(situation.device.keychain.items[entry] == Data("written by a later version".utf8))
+        }
+
         @Test("A file that is already here is replaced only together with the vault", arguments: [false, true])
         func differentFile(fails: Bool) async throws {
             let situation = try await situation(.sameAccount)

@@ -93,7 +93,13 @@ public enum KeychainStore {
         }
     }
 
+    /// nil also if it can't be read, see `readBlob`.
     public static func loadBlob(service: String, account: String) -> Data? {
+        try? readBlob(service: service, account: account)
+    }
+
+    /// nil only if there is no such entry.
+    static func readBlob(service: String, account: String) throws -> Data? {
         if TestMode.isOn { return TestKeychain.load(service: service, account: account) }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -103,8 +109,15 @@ public enum KeychainStore {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return try contents(status, result)
+    }
+
+    static func contents(_ status: OSStatus, _ result: AnyObject?) throws -> Data? {
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw CryptoError.keychainError(status) }
+        guard let data = result as? Data else { throw CryptoError.keychainError(errSecDecode) }
+        return data
     }
 
     public static func deleteBlob(service: String, account: String) {

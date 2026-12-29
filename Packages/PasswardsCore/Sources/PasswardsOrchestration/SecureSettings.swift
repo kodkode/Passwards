@@ -83,7 +83,7 @@ public final class SecureSettings {
     /// If the copy itself was tampered with, or is gone although there was one
     /// (`signedBefore`), all of them go back to their defaults.
     public func restoreChanged(masterKey: SymmetricKey, accountID: String, signedBefore: Bool) -> [String] {
-        let stored = blobs.load(service: Self.service, account: accountID)
+        let stored = try? blobs.load(service: Self.service, account: accountID)
         guard stored != nil || signedBefore else { return [] }
         let key = Self.signingKey(masterKey)
         let trusted: [String: Any]
