@@ -17,3 +17,11 @@ Possible fix: give every note its own random ID.
 After a failed restore, `BackupRestoreError.keychainNotPutBack` says that the Keychain now holds the backup's Secret Key. The app concludes this from the entry being different from the one before. If another program had stored a third value at that very moment, the message would name the wrong key. The vault itself isn't affected.
 
 Possible fix: compare the entry with the backup's Secret Key too, and use `keychainStateUnknown` if it is neither.
+
+## Browser extension: forms that ask only for a new password
+
+*Low severity: the card names the login, and nothing is saved without a click. Found in the review of Phase 4 (2026-12-30).*
+
+A form with a new password but no current one and no username can be the second page of a sign-up, a password reset, or a change of password on a site that doesn't ask for the old one. The page doesn't say which. The extension treats it like the second page of a sign-in: it uses the name sent on this site in the last 3 minutes, unless another website was visited before a password was sent. If the user starts to sign in as A, gives up, and then opens B's reset page on the same site in the same tab, A can be preselected.
+
+Possible fix: never preselect on such a form. Sign-ups and resets that ask for the name one page earlier would then lose it, and the user would have to choose or type it every time.

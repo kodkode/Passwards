@@ -208,7 +208,10 @@ async function signIns({ username = "me" } = {}) {
   let approval, list; // of a fill, if the user takes a while; the list of logins, if it does
   const bg = background({ answer: app({
     "credentials.query": async () => { await list; return { matches: [login, twin] }; },
-    "credentials.fill": async () => { await approval; return { username: "me", password: "saved-secret" }; },
+    "credentials.fill": async ({ itemID }) => {
+      await approval;
+      return { username: itemID === "j" ? username : "me", password: "saved-secret" };
+    },
     "login.check": ({ password }) => ({ matches: [], candidates: [login, twin], vaults: [], unchanged: password === "saved-secret" }),
   }) });
   const at = (path, cmd, extra) => bg.page(`https://bank.com/${path}`, cmd, extra);
@@ -365,6 +368,231 @@ test("the name of an abandoned sign-in isn't used for a change-password page (PW
     assert.deepEqual(await after(...start, load("login"), (tab) => tab.submit("saved-secret", { username: "you" }),
       load("home"), (tab) => tab.offered(), load("settings")), CHOOSE);
   }
+});
+
+// Fills from the page's menu, or from the popup.
+const fillsFrom = [(tab, itemID) => tab.fill(itemID),
+  (tab, itemID) => tab.bg.popup("fill-tab", { tabId: 1, url: "https://bank.com/login", itemID })];
+
+test("a login filled on a change-password form counts more than who signed in before (PW-06E)", async () => {
+  for (const fill of fillsFrom) {
+    for (const username of ["you", "me", ""]) {
+      const tab = await signIns({ username });
+      await tab.pick("i");
+      await tab.next();
+      await tab.load("password");
+      await tab.submit("saved-secret", hidden, "password");
+      await tab.load("settings");
+      assert.equal(await tab.offered("settings"), undefined);
+      await fill(tab, "j");
+      await tab.submit("new", change, "settings");
+      const { offer } = await tab.at("home", "save-offer", {});
+      assert.deepEqual([offer.mode, offer.itemID], FILLED, username);
+      await tab.at("home", "save-login", { mode: offer.mode, itemID: offer.itemID });
+      assert.equal(callsTo(tab.bg, "login.save")[0].itemID, "j");
+    }
+
+    // The form shows another name than the filled login has.
+    const tab = await signIns({ username: "you" });
+    await fill(tab, "j");
+    await tab.submit("new", { username: "me", kind: "change" }, "settings");
+    assert.deepEqual(await tab.offered(), CHOOSE);
+  }
+  // Only picked for another sign-in, not sent.
+  const tab = await signIns({ username: "you" });
+  await tab.next();
+  await tab.submit("saved-secret", hidden);
+  assert.equal(await tab.offered(), undefined);
+  await tab.pick("j");
+  await tab.submit("new", change, "login");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+});
+
+test("a site that rewrites the name never switches to another login (PW-06E)", async () => {
+  const shown = { username: "me" }, shownChange = { username: "me", kind: "change" };
+  // Saved are "me" and "ME"; "ME" is picked, or typed, and step two shows "me".
+  const start = async (picks) => {
+    const tab = await signIns({ username: "ME" });
+    if (picks) await tab.pick("j");
+    await tab.next("ME");
+    await tab.load("password");
+    return tab;
+  };
+  for (const picks of [true, false]) {
+    let tab = await start(picks);
+    await tab.submit("typed", shown, "password");
+    await tab.submit("typed", shown, "password"); // a double click
+    assert.deepEqual(await tab.offered(), CHOOSE, `picked: ${picks}`);
+    await tab.at("home", "dismiss-offer");
+    await tab.submit("new", shownChange, "settings");
+    assert.deepEqual(await tab.offered(), CHOOSE, `picked: ${picks}`);
+
+    // Signed in with the saved password, then sent to change it.
+    for (const form of [shownChange, change]) {
+      tab = await start(picks);
+      await tab.submit("saved-secret", shown, "password");
+      await tab.load("expired");
+      assert.equal(await tab.offered("expired"), undefined);
+      await tab.submit("new", form, "expired");
+      assert.deepEqual(await tab.offered(), CHOOSE, `picked: ${picks}, shows "${form.username}"`);
+    }
+  }
+  // The same with both fields on one page.
+  for (const fill of fillsFrom) {
+    const tab = await signIns({ username: "ME" });
+    await fill(tab, "j");
+    await tab.submit("typed", shown);
+    assert.deepEqual(await tab.offered(), CHOOSE);
+    await tab.at("home", "dismiss-offer");
+    await tab.submit("new", shownChange, "settings");
+    assert.deepEqual(await tab.offered(), CHOOSE);
+  }
+});
+
+test("a login without a username, and a name rewritten in step one", async () => {
+  // The user fills it and types the name: it could also be the login called like that.
+  let tab = await signIns({ username: "" });
+  await tab.fill();
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+  // Once signed in with it, it is known.
+  tab = await signIns({ username: "" });
+  await tab.fill();
+  await tab.submit("saved-secret");
+  await tab.load("settings");
+  assert.equal(await tab.offered("settings"), undefined);
+  await tab.submit("new", change, "settings");
+  assert.deepEqual(await tab.offered(), FILLED);
+
+  // Step one comes back with the other spelling, and is sent again.
+  tab = await signIns({ username: "ME" });
+  await tab.next("ME");
+  await tab.load("login");
+  await tab.next("me");
+  await tab.load("password");
+  await tab.submit("typed", hidden, "password");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+  // Another name altogether is a correction.
+  tab = await signIns({ username: "you" });
+  await tab.next("me");
+  await tab.load("login");
+  await tab.next("you");
+  await tab.load("password");
+  await tab.submit("typed", hidden, "password");
+  assert.deepEqual(await tab.offered(), FILLED);
+});
+
+test("a login filled in step two, for another name than was sent", async () => {
+  for (const wrongFirst of [false, true]) {
+    let tab = await signIns({ username: "you" });
+    await tab.next("me");
+    await tab.load("password");
+    if (wrongFirst) await tab.submit("wrong", hidden, "password");
+    await tab.fill("j");
+    await tab.submit("typed", hidden, "password");
+    assert.deepEqual(await tab.offered(), CHOOSE, `${wrongFirst}`);
+  }
+  // Both fields filled on another page: that is the login, whoever signed in before.
+  for (const password of ["saved-secret", undefined]) {
+    const tab = await signIns({ username: "you" });
+    await tab.next("me");
+    if (password) {
+      await tab.submit(password, hidden);
+      assert.equal(await tab.offered(), undefined);
+    }
+    await tab.load("login");
+    await tab.fill("j");
+    await tab.submit("typed", { username: "you" });
+    assert.deepEqual(await tab.offered(), FILLED);
+  }
+});
+
+test("the name of a picked login counts, however late the app says it", async () => {
+  for (const waits of [false, true]) {
+    const tab = await signIns({ username: "ME" });
+    const answer = waits ? tab.listWaits() : () => {};
+    const picked = tab.pick("j");
+    if (!waits) await picked;
+    // Both steps on one page, and nobody saw the first one being sent.
+    await tab.submit("typed", { username: "me" });
+    answer();
+    await picked;
+    assert.deepEqual(await tab.offered(), CHOOSE);
+  }
+});
+
+test("which names belong to the same sign-in (PW-06E)", async () => {
+  const run = async (username, ...steps) => {
+    const tab = await signIns({ username });
+    for (const step of steps) await step(tab);
+    return tab.offered();
+  };
+  const next = (name) => (tab) => tab.next(name), load = (path) => (tab) => tab.load(path);
+  const send = (password, shown = "", path = "password") => (tab) => tab.submit(password, { username: shown }, path);
+  const accepted = async (tab) => assert.equal(await tab.offered("login"), undefined);
+  const fill = (tab) => tab.fill("j"), pick = (tab) => tab.pick("j");
+  const changes = (shown, path = "settings") => (tab) => tab.submit("new", { username: shown, kind: "change" }, path);
+
+  // The page never shows the name, and one saved login has none: the filled one is meant.
+  const fillOther = (tab) => tab.fill("i");
+  assert.deepEqual(await run("", fillOther, send("typed", "", "login")), ["update", "i"]);
+  assert.deepEqual(await run("", fillOther, send("saved-secret", "", "login"), load("expired"), accepted, changes("me")), ["update", "i"]);
+
+  // Another attempt, on the same page or on the next one, is still the same sign-in.
+  assert.deepEqual(await run("ME", next("ME"), load("password"), send("wrong"), send("typed", "me")), CHOOSE);
+  assert.deepEqual(await run("ME", next("ME"), load("password"), send("wrong", "me"), load("password"), send("typed", "me")), CHOOSE);
+  // The name appears only on the page for changing the password.
+  assert.deepEqual(await run("ME", next("ME"), load("password"), send("saved-secret"), load("expired"), accepted, changes("me")), CHOOSE);
+  // Picked, but another spelling was sent.
+  assert.deepEqual(await run("ME", pick, next("me"), load("password"), send("typed", "ME")), CHOOSE);
+  // Picked, never sent, and the password was the saved one.
+  assert.deepEqual(await run("ME", pick, send("saved-secret", "me", "login"), accepted, changes("")), CHOOSE);
+
+  // A login filled before counts neither for nor against the next sign-in.
+  const before = [fill, send("saved-secret", "ME", "login"), accepted, load("login")];
+  assert.deepEqual(await run("ME", ...before, send("typed", "me", "login")), ["update", "i"]);
+  assert.deepEqual(await run("ME", ...before, next("me"), load("password"), send("typed", "ME")), CHOOSE);
+
+  // Filled after someone else has signed in: on the same page, or on one without the name.
+  assert.deepEqual(await run("you", next("me"), send("saved-secret", "", "login"), accepted, fill, changes("", "login")), FILLED);
+  assert.deepEqual(await run("you", next("me"), send("saved-secret", "", "login"), accepted, load("password"), fill, send("typed")), FILLED);
+
+  // The site shows something that is no login's name, like a customer number.
+  assert.deepEqual(await run("you", fill, changes("customer 5", "login")), FILLED);
+  // Typed over with a name that isn't saved: the filled login has nothing to do with it.
+  assert.deepEqual(await run("you", fill, send("typed", "someone new", "login"), load("expired"), changes("")), ["new", null]);
+
+  // A late answer about one login says nothing about the one filled since.
+  const tab = await signIns({ username: "ME" });
+  const answer = tab.listWaits(), picked = tab.pick("j");
+  await tab.fill("i");
+  answer();
+  await picked;
+  await tab.submit("typed", { username: "me" });
+  assert.deepEqual(await tab.offered(), ["update", "i"]);
+});
+
+test("another name in step two is fine if it can't be mistaken", async () => {
+  const after = async (typed, shown, { picks, username = "you" } = {}) => {
+    const tab = await signIns({ username });
+    if (picks) await tab.pick("i");
+    await tab.next(typed);
+    await tab.load("password");
+    await tab.submit("typed", { username: shown }, "password");
+    return tab.offered();
+  };
+  assert.deepEqual(await after("customer 5", "me"), ["update", "i"]); // no login is called like that
+  assert.deepEqual(await after("ME", "me"), ["update", "i"]); // the only one, however it is written
+  assert.deepEqual(await after("me", "ME", { picks: true }), ["update", "i"]);
+  assert.deepEqual(await after("me", "me@bank.com", { picks: true }), ["new", null]);
+  // Signed in as "me" before: that is over.
+  const tab = await signIns({ username: "you" });
+  await tab.next();
+  await tab.submit("saved-secret", hidden);
+  assert.equal(await tab.offered(), undefined);
+  await tab.load("login");
+  await tab.submit("typed", { username: "you" });
+  assert.deepEqual(await tab.offered(), FILLED);
 });
 
 test("changing a password is no sign-in", async () => {
