@@ -134,10 +134,15 @@ extension AppDatabase {
         return true
     }
 
-    /// Runs a deletion, then removes the files it returns.
+    /// Runs a deletion, then removes the files it returns, except those of an attachment
+    /// that a restore has brought back in between. If that fails, `collectGarbage` does it.
     func delete(_ deletion: @escaping @Sendable (Database) throws -> [String]) async throws {
-        for id in try await writer.write(deletion) {
-            try? FileManager.default.removeItem(at: attachmentsDirectory.appendingPathComponent(id))
+        let files = try await write(deletion)
+        guard !files.isEmpty else { return }
+        try? await write { db in
+            for id in files where try !AttachmentRecord.exists(db, key: id) {
+                try? FileManager.default.removeItem(at: attachmentsDirectory.appendingPathComponent(id))
+            }
         }
     }
 }

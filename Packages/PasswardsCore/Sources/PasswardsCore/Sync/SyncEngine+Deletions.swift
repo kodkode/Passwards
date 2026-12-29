@@ -83,7 +83,7 @@ extension SyncEngine {
         let names = recordIDs.map(\.recordName)
         checkedDeletions?.names.subtract(names)
         if !names.isEmpty { deletionCheckDelay = Self.firstCheckDelay }
-        return (try? await database.writer.write { db in
+        return (try? await database.write { db in
             var isBack = false
             for name in names {
                 if try !AppDatabase.hasTombstone(db, name) {
@@ -166,7 +166,7 @@ extension SyncEngine {
         let tag = versionTag
         var vaults: [String: VaultRecord?] = [:]
         while true {
-            let (isDeleted, back, missing) = try await database.writer.write { [vaults] db -> (Bool, [String], String?) in
+            let (isDeleted, back, missing) = try await database.write { [vaults] db -> (Bool, [String], String?) in
                 switch try Self.fate(db, arrival, tag: tag) {
                 case .unaffected:
                     return (false, [], nil)

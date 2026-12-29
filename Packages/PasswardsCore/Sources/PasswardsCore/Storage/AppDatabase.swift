@@ -14,6 +14,7 @@ public struct AppDatabase: Sendable {
     public let writer: any DatabaseWriter
     /// Where this vault's attachment ciphertext lives.
     public let attachmentsDirectory: URL
+    private var checkChange: @Sendable () throws -> Void = {}
 
     /// Without `attachmentsDirectory` files go to a private temporary folder, so an
     /// in-memory database can never touch the real vault's.
@@ -188,6 +189,28 @@ public struct AppDatabase: Sendable {
         return migrator
     }
 
+    // MARK: Changes by someone who can be stopped
+
+    /// The same database for someone who may only change it while `check` doesn't throw.
+    func changeable(while check: @escaping @Sendable () throws -> Void) -> AppDatabase {
+        var copy = self
+        copy.checkChange = { [checkChange] in
+            try check()
+            try checkChange()
+        }
+        return copy
+    }
+
+    /// Asks `checkChange` inside the transaction. There is one transaction at a time, so
+    /// everything written by someone who is stopped is written before anything that begins
+    /// after the stop.
+    func write<T: Sendable>(_ change: @escaping @Sendable (Database) throws -> T) async throws -> T {
+        try await writer.write { [checkChange] db in
+            try checkChange()
+            return try change(db)
+        }
+    }
+
     // MARK: Sync metadata helpers
 
     public func syncMetaValue(key: String) async throws -> Data? {
@@ -197,7 +220,7 @@ public struct AppDatabase: Sendable {
     }
 
     public func setSyncMetaValue(_ value: Data, key: String) async throws {
-        try await writer.write { try Self.setSyncMetaValue($0, value, key: key) }
+        try await write { try Self.setSyncMetaValue($0, value, key: key) }
     }
 
     static func setSyncMetaValue(_ db: Database, _ value: Data, key: String) throws {
@@ -242,7 +265,7 @@ public struct AppDatabase: Sendable {
     }
 
     func removeSyncMetaValues(keys: [String]) async throws {
-        try await writer.write { db in
+        try await write { db in
             for key in keys {
                 try db.execute(sql: "DELETE FROM syncMeta WHERE key = ?", arguments: [key])
             }
@@ -261,7 +284,7 @@ public struct AppDatabase: Sendable {
     /// recoverable on-device. Returns true if the record was adopted.
     @discardableResult
     public func adoptRemoteAccount(_ incoming: AccountCrypto.AccountKeyRecord) async throws -> Bool {
-        try await writer.write { db in
+        try await write { db in
             let local = try AccountRecord.fetchOne(db)
             guard local == nil || local?.id == incoming.accountID else { return false }
             if let local, local.encMasterKey != incoming.encMasterKey

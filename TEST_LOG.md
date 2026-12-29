@@ -197,6 +197,8 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-29 | 16:44 IST | `swift test`, Mac and iOS Debug builds | ✅ 479 + 146 passed, both builds succeeded | PW-05: the larger of macOS's two numbers counts. Also restored on real small disk images: 98 MB free was refused before and works now, 10 MB free is still refused, and a disk that really runs full leaves the files as they were. 6 rules broken on purpose, each caught. |
 | 2026-12-29 | 16:55 IST | `swift test` | ✅ 479 + 146 passed | Checked again at `612d5a1`, no code changed. |
 | 2026-12-29 | 17:10 IST | Test app: backup and restore through its windows | ✅ restored over the same and over another account | Phase 3 in the running app: a wrong password is refused, the restored vault is open at once and after a relaunch. Then killed (SIGKILL) 9 times during a restore, from before the first write to 30 ms after it: 3 times the old vault opened, 6 times the restored one. In the 4 where the old Touch ID key was still there, the next launch removed it. |
+| 2026-12-29 | 22:05 IST | `swift test`, Codex's 4 tests for phase 3 at `fab056d` | ❌ all 4 failed, as reported | All three findings are real: a stopped sync engine changes a restored vault (PW-03B), damaged files stay after a restore or a crash (PW-03A), a failed Keychain read costs the Secret Key (PW-03C). |
+| 2026-12-29 | 22:27 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 484 + 146 passed, both builds succeeded | PW-03B: the stop is checked inside every transaction of the sync engine. The new tests failed before. 22 rules broken on purpose in copies, one at a time: all noticed. The first version of the tests missed 11 of them and was extended. |
 
 <!--
 To add a row, copy the line below and fill it in:
