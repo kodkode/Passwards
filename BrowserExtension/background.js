@@ -373,9 +373,15 @@ function saveOffer(entry, check, lastFilledID) {
 // with the same username.
 function createFills(now = Date.now) {
   const byTab = new Map();
+  const pages = new Map(); // how many pages each tab has shown
   return {
+    // To be asked before waiting for something: another number later means that the page
+    // it was for is gone.
+    page(tabId) { return pages.get(tabId) ?? 0; },
     // `onlyUsername`: step one of a sign-in, so it goes on with the next page.
-    add(tabId, url, itemID, onlyUsername = false) { byTab.set(tabId, { url, itemID, onlyUsername, at: now() }); },
+    add(tabId, url, itemID, onlyUsername = false, page = this.page(tabId)) {
+      if (page === this.page(tabId)) byTab.set(tabId, { url, itemID, onlyUsername, at: now() });
+    },
     get(tabId, url) {
       const fill = byTab.get(tabId);
       if (fill && now() - fill.at > CAPTURE_TTL) { byTab.delete(tabId); return undefined; }
@@ -383,6 +389,7 @@ function createFills(now = Date.now) {
     },
     // The filled fields are gone, unless they were sent.
     pageLoaded(tabId) {
+      pages.set(tabId, this.page(tabId) + 1);
       const fill = byTab.get(tabId);
       if (fill && !fill.onlyUsername && !fill.signedIn) byTab.delete(tabId);
     },
@@ -398,7 +405,12 @@ function createFills(now = Date.now) {
     },
     // Signed in with another password than the saved one: perhaps as someone else.
     doubt(tabId) { if (byTab.get(tabId)?.signedIn) byTab.delete(tabId); },
-    drop(tabId) { byTab.delete(tabId); },
+    // The page had no fields for it.
+    failed(tabId, itemID) {
+      const fill = byTab.get(tabId);
+      if (fill?.itemID === itemID && !fill.signedIn) byTab.delete(tabId);
+    },
+    drop(tabId) { byTab.delete(tabId); pages.delete(tabId); },
   };
 }
 
@@ -469,10 +481,11 @@ async function flashing(work) {
 async function fillTab({ tabId, url, itemID }) {
   const creds = await rpc("credentials.fill", { url, itemID });
   if (creds.password == null) return { error: creds.error ?? "Passwards is locked" };
+  const page = fills.page(tabId); // the one that is filled, perhaps not the one before Touch ID
   const result = await chrome.tabs.sendMessage(tabId, {
     cmd: "fill-form", origin: new URL(url).origin, username: creds.username, password: creds.password,
   });
-  if (result?.filled) fills.add(tabId, url, itemID, result.onlyUsername);
+  if (result?.filled) fills.add(tabId, url, itemID, result.onlyUsername, page);
   return result;
 }
 
@@ -535,11 +548,15 @@ const PAGE_COMMANDS = {
 
   async "fill-item"(message, { url, sender }) {
     if (!sender.tab.active) return { error: "not in front" };
+    const page = fills.page(sender.tab.id);
     const creds = await rpc("credentials.fill", { url, itemID: message.itemID });
     if (creds.password == null) return { error: creds.error ?? "Passwards is locked" };
+    // Reloaded, or left, while the app asked.
+    if (page !== fills.page(sender.tab.id)) return { error: "the page changed" };
     fills.add(sender.tab.id, url, message.itemID);
     return { username: creds.username, password: creds.password };
   },
+  async "not-filled"({ itemID }, { sender }) { fills.failed(sender.tab.id, itemID); return {}; },
 
   async "fill-item-code"(message, { url, sender }) {
     if (!sender.tab.active) return { error: "not in front" };
@@ -565,6 +582,9 @@ const PAGE_COMMANDS = {
     if (!(await getStoredPairing())) return {};
     return rpc("fill.pending", { url }, PASSIVE);
   },
+
+  // Back from the browser's memory, as it was left; it doesn't start again.
+  async "page-shown"(message, { sender }) { fills.pageLoaded(sender.tab.id); return {}; },
 
   async "remember-username"(message, { url, sender }) {
     usernames.set(sender.tab.id, { username: message.username, origin: url, at: Date.now() });

@@ -872,6 +872,7 @@ if (typeof window !== "undefined" && window.top === window) (() => {
       ? fillCode(result.code, now?.codeFields.length ? now.codeFields : undefined)
       : fillLogin(result, now?.currentField ? { username: now.usernameField, password: now.currentField } : undefined);
     if (outcome.filled) refocus(input);
+    else if (type === "login") send("not-filled", { itemID: match.itemID });
   }
 
   // Touch ID takes the focus away; put it back so Return signs in.
@@ -1013,7 +1014,10 @@ if (typeof window !== "undefined" && window.top === window) (() => {
 
   // ------------------------------------------------------------------- start
 
-  checkPendingFill();
+  // A page the browser prepares in advance isn't in the tab yet.
+  if (document.prerendering) document.addEventListener("prerenderingchange", checkPendingFill, { once: true });
+  else checkPendingFill();
+  addEventListener("pageshow", (event) => { if (event.persisted) send("page-shown"); });
   // A sign-in on the page before this one. Give a sign-in form time to appear: if
   // it does, the attempt failed and there is nothing worth saving.
   setTimeout(offerToSave, 900);

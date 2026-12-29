@@ -205,14 +205,17 @@ test("of two logins with the same username, the one filled on this site gets the
 // save dialog of the last one starts with.
 async function signIns() {
   const twin = { ...login, itemID: "j" };
+  let approval; // of a fill, if the user takes a while
   const bg = background({ answer: app({
     "credentials.query": () => ({ matches: [login, twin] }),
+    "credentials.fill": async () => { await approval; return { username: "me", password: "saved-secret" }; },
     "login.check": ({ password }) => ({ matches: [], candidates: [login, twin], vaults: [], unchanged: password === "saved-secret" }),
   }) });
   const at = (path, cmd, extra) => bg.page(`https://bank.com/${path}`, cmd, extra);
   return {
     bg, at,
     load: (path) => at(path, "pending-fill"), // what every page sends first
+    waits() { let approve; approval = new Promise((resolve) => { approve = resolve; }); return approve; },
     fill: () => at("login", "fill-item", { itemID: "j" }),
     submit: (password, extra = {}, path = "login") => at(path, "capture", { captured: { ...captured, password, ...extra } }),
     async offered(path = "home") {
@@ -276,6 +279,60 @@ test("a filled login is forgotten with the page it was filled on", async () => {
   await tab.bg.popup("fill-tab", { tabId: 1, url: "https://bank.com/login", itemID: "j" });
   await tab.submit("typed");
   assert.deepEqual(await tab.offered(), CHOOSE);
+});
+
+test("a fill approved after its page is gone is thrown away (PW-06B)", async () => {
+  let tab = await signIns(), approve = tab.waits();
+  let fill = tab.fill();
+  await tab.load("login"); // reloaded while the app asks
+  approve();
+  assert.deepEqual(await fill, { error: "the page changed" });
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+
+  // The approval comes when the old page is gone, but the new one hasn't started yet.
+  tab = await signIns();
+  approve = tab.waits();
+  fill = tab.fill();
+  approve();
+  await fill;
+  await tab.load("login");
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+
+  // A page that comes back from the browser's memory doesn't start again.
+  tab = await signIns();
+  await tab.fill();
+  await tab.at("login", "page-shown");
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+
+  // The page says that it found no fields for it.
+  tab = await signIns();
+  await tab.fill();
+  await tab.at("login", "not-filled", { itemID: "j" });
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+  await tab.at("home", "dismiss-offer");
+  await tab.fill();
+  await tab.at("login", "not-filled", { itemID: "i" }); // an earlier one
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), FILLED);
+});
+
+test("a fill from the popup goes to the page that is there after the approval", async () => {
+  const fillTab = async (duringFill) => {
+    const tab = await signIns(), approve = tab.waits();
+    const fill = tab.bg.popup("fill-tab", { tabId: 1, url: "https://bank.com/login", itemID: "j" });
+    await tab.load("login");
+    if (duringFill) Object.defineProperty(tab.bg, "tabReply", { get() { tab.load("login"); return { filled: true }; } });
+    approve();
+    assert.equal((await fill).filled, true);
+    await tab.submit("typed");
+    return tab.offered();
+  };
+  assert.deepEqual(await fillTab(false), FILLED);
+  assert.deepEqual(await fillTab(true), CHOOSE); // that page is gone already
 });
 
 test("a filled login expires, and belongs to one tab and site", () => {
