@@ -212,6 +212,8 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-29 | 23:54–23:59 IST | swift test (`AutoLockDeadlinesTests`, lock and settings suites), Mac Debug build | ✅ after the fix | PW-07 (auto-lock). On the old rules the new tests failed (12 issues, then 3 for "an unlock counts as use"); 52/52 after the fix, 11 deliberate breaks noticed. |
 | 2026-12-30 | 00:01–00:02 IST | swift test (browser suites), node --test (extension) | ✅ after the fix | PW-06 (choice of login). On the old code 17 issues in the app's tests and 3 failed extension tests; none after the fix. 10 + 11 deliberate breaks noticed. |
 | 2026-12-30 | 00:02–00:03 IST | swift test (full suite), Mac and iOS Debug builds, node --test | ✅ 498 + 169 passed, extension 52/52, both builds succeeded | Phase 4 complete. Not run: the tests that click and type in the real apps (test app, Chromium), because they take the keyboard focus. |
+| 2026-12-30 | 00:14–00:18 IST | swift test (`AutoLockDeadlinesTests`, lock and settings suites), node --test (extension) | ✅ after the fixes | PW-07A (idle time before a sleep) and PW-06A (filled login remembered too long). On the old code 6 issues in the Swift tests and 3 failed extension tests; none after the fixes. 13 + 17 deliberate breaks noticed. |
+| 2026-12-30 | 00:18–00:20 IST | swift test (full suite), Mac and iOS Debug builds, node --test | ✅ 498 + 173 passed, extension 57/57, both builds succeeded | After PW-07A and PW-06A. Not run: the tests that click and type in the real apps, because they take the keyboard focus. |
 
 <!--
 To add a row, copy the line below and fill it in:
