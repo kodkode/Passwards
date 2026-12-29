@@ -364,6 +364,67 @@ extension TouchIDDueTests {
             #expect(situation.device.keychain.items[entry] == Data("written by a later version".utf8))
         }
 
+        @Test("A Secret Key that is already here isn't written again")
+        func keyAlreadyHere() async throws {
+            let situation = try await situation(.sameAccount)
+            situation.device.keychain.refusesToSave = true
+            try await restore(situation, with: .password)
+            #expect(try await contents(of: situation.core) == ["saved"])
+        }
+
+        private enum Entry: CaseIterable { case none, invalid, otherKey
+            func data() throws -> Data? {
+                switch self {
+                case .none: nil
+                case .invalid: Data("written by a later version".utf8)
+                case .otherKey: Data(try SecretKey.generate().formatted.utf8)
+                }
+            }
+        }
+
+        /// From its first change on, the Keychain takes no other.
+        @Test("Until everything else is in place, a restore doesn't touch the Keychain", arguments: Entry.allCases)
+        private func keychainComesLast(before: Entry) async throws {
+            let situation = try await situation(.newDevice)
+            let keychain = situation.device.keychain
+            let entry = "\(KeychainStore.service)|\(situation.backup.account.record.accountID)"
+            keychain.items[entry] = try before.data()
+            let items = keychain.items
+            keychain.onChange = { [unowned keychain] in (keychain.refusesToSave, keychain.refusesToDelete) = (true, true) }
+            try await situation.core.database?.writer.write {
+                try $0.execute(sql: "CREATE TRIGGER full BEFORE INSERT ON attachment BEGIN SELECT RAISE(ABORT, 'full'); END")
+            }
+            await #expect(throws: (any Error).self) { try await restore(situation, with: .password) }
+            #expect(keychain.items == items)
+        }
+
+        @Test("If the commit fails, the Keychain is put back, or the user is told that it isn't",
+              arguments: Entry.allCases, [false, true])
+        private func commitRefusedAfterKey(before: Entry, isRefused: Bool) async throws {
+            let situation = try await situation(.otherAccount)
+            let keychain = situation.device.keychain, id = situation.backup.account.record.accountID
+            let entry = "\(KeychainStore.service)|\(id)"
+            keychain.items[entry] = try before.data()
+            let items = keychain.items
+            if isRefused {
+                keychain.onChange = { [unowned keychain] in (keychain.refusesToSave, keychain.refusesToDelete) = (true, true) }
+            }
+            let refusal = CommitRefusal()
+            situation.core.database?.writer.add(transactionObserver: refusal, extent: .databaseLifetime)
+            let error = await #expect(throws: (any Error).self) { try await restore(situation, with: .password) }
+            #expect((error as? AccountController.BackupRestoreError == .keychainNotPutBack) == isRefused)
+            #expect((keychain.items == items) == !isRefused)
+            #expect(situation.core.account?.id == situation.accountID)
+            #expect(try await contents(of: situation.core) == situation.titles)
+
+            situation.core.database?.writer.remove(transactionObserver: refusal)
+            keychain.onChange = {}
+            (keychain.refusesToSave, keychain.refusesToDelete) = (false, false)
+            try await restore(situation, with: .password)
+            #expect(keychain.items[entry] == Data(situation.backup.account.secretKey.formatted.utf8))
+            #expect(try await contents(of: situation.core) == ["saved"])
+        }
+
         @Test("A file that is already here is replaced only together with the vault", arguments: [false, true])
         func differentFile(fails: Bool) async throws {
             let situation = try await situation(.sameAccount)

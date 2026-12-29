@@ -12,24 +12,28 @@ final class TestDevice {
     final class Keychain: BlobStore, @unchecked Sendable {
         struct Refused: Error {}
         var items: [String: Data] = [:]
-        var refusesToSave = false
+        var refusesToSave = false, refusesToDelete = false
         /// As the real one can, for example while the Mac is locked.
         var reading = Reading.works
         enum Reading { case works, refused, looksEmpty }
+        /// On the main thread, wherever the change is made.
         var onChange: () -> Void = {}
+        private func tell() {
+            if Thread.isMainThread { onChange() } else { DispatchQueue.main.sync { onChange() } }
+        }
 
         func save(_ data: Data, service: String, account: String) throws {
             if refusesToSave { throw Refused() }
             items["\(service)|\(account)"] = data
-            onChange()
+            tell()
         }
         func load(service: String, account: String) throws -> Data? {
             if reading == .refused { throw Refused() }
             return reading == .works ? items["\(service)|\(account)"] : nil
         }
         func delete(service: String, account: String) {
-            guard items.removeValue(forKey: "\(service)|\(account)") != nil else { return }
-            onChange()
+            guard !refusesToDelete, items.removeValue(forKey: "\(service)|\(account)") != nil else { return }
+            tell()
         }
     }
 

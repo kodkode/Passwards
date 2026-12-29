@@ -205,6 +205,7 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-29 | 23:14 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 486 + 153 passed, both builds succeeded | PW-03A: a file that can't be read isn't taken for a missing one. The new tests failed before. They also showed that macOS gives a rewritten file the old one's permissions, so the repaired one stayed unreadable; fixed too. |
 | 2026-12-29 | 23:18 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 487 + 154 tests, both builds | PW-03A: the clean-up after a restore leaves a file that is just being added. New attachment files now appear only together with their row. The new tests failed before. |
 | 2026-12-29 | 23:21 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 490 + 154 tests, both builds | PW-03B: replacing the other account in iCloud ends with the stop, and the next engine finishes it, also after a restore. The new tests failed before. |
+| 2026-12-29 | 23:25 IST | `swift test` + `xcodebuild` Mac and iOS (Debug) | ✅ 490 + 157 tests, both builds | PW-03C: a restore changes the Keychain only as its last step before the commit, and says so if that can't be undone. The new tests failed before. Codex's 4 tests pass unchanged; restore, sync-stop, replacement and attachment tests 10 times in a row without a failure. |
 
 <!--
 To add a row, copy the line below and fill it in:

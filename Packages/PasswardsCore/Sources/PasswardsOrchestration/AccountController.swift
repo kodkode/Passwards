@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Observation
 import PasswardsCore
+import Synchronization
 
 public enum AppPhase: Equatable {
     case loading
@@ -776,9 +777,16 @@ public final class AccountController {
         case notUnlocked
         case wrongCredentials
         case keychainUnreadable
+        /// The vault here is as it was, but the Keychain has the backup's Secret Key.
+        case keychainNotPutBack
 
         public var errorDescription: String? {
-            self == .keychainUnreadable ? "The Keychain on this device couldn’t be read. Nothing was changed. Try again." : nil
+            switch self {
+            case .notUnlocked, .wrongCredentials: nil
+            case .keychainUnreadable: "The Keychain on this device couldn’t be read. Nothing was changed. Try again."
+            case .keychainNotPutBack:
+                "The vault on this device wasn’t changed, but the Keychain couldn’t be put back as it was: it now holds this backup’s Secret Key. Try again."
+            }
         }
     }
 
@@ -879,7 +887,6 @@ public final class AccountController {
         // it back.
         let entryBefore: Data?
         do { entryBefore = try secretKeys.entry(accountID: accountToStore.id) } catch { throw BackupRestoreError.keychainUnreadable }
-        var isKeySaved = false
         // Tear down any running sync engine first, and AWAIT it so the old engine
         // is fully released before we wipe its state token. `restore` clears the
         // persisted CKSyncEngine token, but a live engine keeps its token in memory
@@ -891,23 +898,29 @@ public final class AccountController {
         await sync.stop()
         let store = BackupStore(database: database, attachmentsDirectory: attachmentStore.directory)
         let stored: AccountRecord
+        // An account never changes its Secret Key. So if the vault that is here now lacks its
+        // own, this is it, whatever becomes of the restore.
+        let isOwnKeyMissing = entryBefore == nil && accountToStore.id == account?.id
+        let isKeyReplaced = Mutex(false)
         do {
-            // First, because it can fail, and the restored vault can't be opened without
-            // it. An account never changes its Secret Key, so this is right for the vault
-            // that is here now, too, if it has the same account.
-            if entryBefore.flatMap(SecretKeys.key) != secretKey {
-                try secretKeys.save(secretKey, accountID: accountToStore.id)
-                isKeySaved = true
-            }
+            if isOwnKeyMissing { try secretKeys.save(secretKey, accountID: accountToStore.id) }
             stored = try await store.restore(
-                account: accountToStore, contents: contents, masterKey: masterKey, passwordChanged: passwordChanged)
+                account: accountToStore, contents: contents, masterKey: masterKey, passwordChanged: passwordChanged
+            ) { [secretKeys] in
+                // Before the commit, because it can fail, and the restored vault can't be
+                // opened without it. But last, because what was there might not go back.
+                guard !isOwnKeyMissing, entryBefore.flatMap(SecretKeys.key) != secretKey else { return }
+                try secretKeys.save(secretKey, accountID: accountToStore.id)
+                isKeyReplaced.withLock { $0 = true }
+            }
         } catch {
-            // The vault is as it was. Only what this restore saved is undone.
-            if isKeySaved {
-                if let entryBefore {
-                    try? secretKeys.putBack(entryBefore, accountID: accountToStore.id)
-                } else if accountToStore.id != account?.id {
-                    secretKeys.delete(accountID: accountToStore.id)
+            // The vault is as it was. Only what this restore replaced is undone.
+            var error = error
+            if isKeyReplaced.withLock({ $0 }) {
+                do {
+                    try secretKeys.reset(to: entryBefore, accountID: accountToStore.id)
+                } catch _ {
+                    error = BackupRestoreError.keychainNotPutBack
                 }
             }
             await sync.start(database: database)

@@ -79,10 +79,14 @@ public struct BackupStore: Sendable {
     /// `masterKey` tells whether the backup's copy of a file is a good one. Without it, that
     /// is taken for granted.
     ///
+    /// `beforeCommit`: called when everything else is in place, for what lies outside the
+    /// database and could fail to be undone. If it throws, nothing is restored.
+    ///
     /// Returns the account as it was stored.
     @discardableResult
     public func restore(
-        account: AccountRecord, contents: BackupContents, masterKey: SymmetricKey? = nil, passwordChanged: Bool = false
+        account: AccountRecord, contents: BackupContents, masterKey: SymmetricKey? = nil, passwordChanged: Bool = false,
+        beforeCommit: @escaping @Sendable () throws -> Void = {}
     ) async throws -> AccountRecord {
         // The IDs become file names, and a crafted backup could name a path elsewhere.
         let attachmentIDs = Set(contents.attachments.map(\.id))
@@ -102,6 +106,7 @@ public struct BackupStore: Sendable {
                 try db.inTransaction(.immediate) {
                     try putFiles(of: contents, masterKey: masterKey, written: &written)
                     stored = try Self.replaceRows(db, account: account, contents: contents, passwordChanged: passwordChanged)
+                    try beforeCommit()
                     return .commit
                 }
                 guard let stored else { throw StoreError.noAccount }
