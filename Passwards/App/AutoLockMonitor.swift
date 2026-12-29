@@ -4,6 +4,7 @@ import PasswardsOrchestration
 
 /// Watches for idle time, sleep, screen lock and screensaver, and asks the app to lock.
 /// Idle detection uses CGEventSource (no Accessibility permission required).
+/// `AutoLockDeadlines` decides when idle time or time in the background is over.
 /// Conforms to `AutoLockService` (it already had onShouldLock/start/stop) so the
 /// shared `AccountController` can drive it without knowing it's macOS-specific.
 final class AutoLockMonitor: AutoLockService {
@@ -12,10 +13,9 @@ final class AutoLockMonitor: AutoLockService {
 
     private var timer: Timer?
     private var observers: [any NSObjectProtocol] = []
+    /// nil while stopped.
+    private var deadlines: AutoLockDeadlines?
 
-    var idleMinutes: Int {
-        UserDefaults.standard.object(forKey: SettingsKeys.idleLockMinutes) as? Int ?? 10
-    }
     var lockOnSleep: Bool {
         UserDefaults.standard.object(forKey: SettingsKeys.lockOnSleep) as? Bool ?? true
     }
@@ -37,39 +37,44 @@ final class AutoLockMonitor: AutoLockService {
         }
     }
 
-    /// Lock after Passwards has been in the background this many minutes
-    /// (0 = never). Unlike idle, this fires while you're busy in another app.
-    var backgroundMinutes: Int {
-        UserDefaults.standard.object(forKey: SettingsKeys.lockWhenBackgroundMinutes) as? Int ?? 0
+    /// `idle` is system-wide: any input anywhere starts it again, as in 1Password's "Lock
+    /// after the computer is idle for".
+    private var now: AutoLockDeadlines.Moment {
+        .init(idle: .seconds(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)))
     }
-
-    /// When the app last resigned active; nil while frontmost.
-    private var backgroundSince: Date?
 
     func start() {
         stop()
-        backgroundSince = NSApp.isActive ? nil : Date()
-        let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.tick() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        let now = now
+        deadlines = AutoLockDeadlines(isActive: NSApp.isActive, at: now)
+        scheduleCheck(after: now)
 
         let resignObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.backgroundSince = Date() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.deadlines?.resignedActive(at: self.now)
+            }
         }
+        // Before the app is in front: nothing can be done in it until the lock, and
+        // `didBecomeActive` finds it locked and offers Touch ID.
         let becomeActiveObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+            forName: NSApplication.willBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.backgroundSince = nil }
+            MainActor.assumeIsolated {
+                guard let self, let reason = self.deadlines?.becomesActive(at: self.now, LockSettings()) else { return }
+                self.lock(reason)
+            }
         }
 
         let workspace = NSWorkspace.shared.notificationCenter
         let system = DistributedNotificationCenter.default()
         observers = [
             resignObserver, becomeActiveObserver,
+            workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.check() } // the timer stood still
+            },
             observe(workspace, NSWorkspace.willSleepNotification, .sleep, if: { $0.lockOnSleep }),
             observe(workspace, NSWorkspace.screensDidSleepNotification, .sleep, if: { $0.lockOnSleep }),
             observe(system, Notification.Name("com.apple.screensaver.didstart"), .screensaver, if: { $0.lockOnScreensaver }),
@@ -95,7 +100,7 @@ final class AutoLockMonitor: AutoLockService {
     func stop() {
         timer?.invalidate()
         timer = nil
-        backgroundSince = nil
+        deadlines = nil
         for observer in observers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             DistributedNotificationCenter.default().removeObserver(observer)
@@ -104,22 +109,20 @@ final class AutoLockMonitor: AutoLockService {
         observers = []
     }
 
-    private func tick() {
-        // System-wide idle (resets on any input, anywhere) — like 1Password's
-        // "Lock after the computer is idle for".
-        if idleMinutes > 0 {
-            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-            if idle >= Double(idleMinutes * 60) {
-                lock(.idle)
-                return
-            }
+    private func scheduleCheck(after moment: AutoLockDeadlines.Moment) {
+        timer?.invalidate()
+        guard let next = deadlines?.nextCheck(after: moment, LockSettings()) else { return }
+        let timer = Timer(timeInterval: next / .seconds(1), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.check() }
         }
-        // Time spent in the background — fires even while you're active in
-        // another app (e.g. your browser).
-        if backgroundMinutes > 0, let since = backgroundSince,
-           Date().timeIntervalSince(since) >= Double(backgroundMinutes * 60) {
-            lock(.background)
-        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func check() {
+        let now = now
+        if let reason = deadlines?.check(at: now, LockSettings()) { lock(reason) }
+        scheduleCheck(after: now) // does nothing if that locked
     }
 
     private func lock(_ reason: LockReason) {
