@@ -72,6 +72,9 @@ final class AutoLockMonitor: AutoLockService {
         let system = DistributedNotificationCenter.default()
         observers = [
             resignObserver, becomeActiveObserver,
+            workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.check() } // how long it has been idle by now
+            },
             workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.check() } // the timer stood still
             },

@@ -19,20 +19,25 @@ public struct AutoLockDeadlines: Sendable {
 
     /// nil while the app is in front.
     private var backgroundSince: ContinuousClock.Instant?
-    /// The last unlock. It counts as use: a fingerprint is no input, so `idle` goes on.
-    private let started: SuspendingClock.Instant
     private var last: Moment
-    /// How long the Mac has slept since it was last used. The key press that wakes it starts
-    /// `idle` again, so that alone wouldn't tell.
-    private var asleep = Duration.zero
+    /// Up to `last`: how long the Mac hasn't been used, awake or asleep. Starts with the
+    /// unlock, which counts as use: a fingerprint is no input, so `idle` goes on.
+    private var unused = Duration.zero
 
     public init(isActive: Bool, at moment: Moment) {
         backgroundSince = isActive ? nil : moment.clock
-        started = moment.awake
         last = moment
     }
 
-    private func idle(at moment: Moment) -> Duration { min(moment.idle, started.duration(to: moment.awake)) }
+    /// How long the Mac hasn't been used, and how long it hadn't when it was used after a
+    /// sleep: the key press that wakes it starts `idle` again, and hides all the time before.
+    private func inactivity(at moment: Moment) -> (now: Duration, beforeWaking: Duration) {
+        let awake = last.awake.duration(to: moment.awake)
+        let asleep = last.clock.duration(to: moment.clock) - awake
+        guard moment.idle < awake else { return (unused + asleep + awake, .zero) }
+        // The two clocks never agree exactly.
+        return (moment.idle, asleep > .seconds(1) ? unused + asleep : .zero)
+    }
 
     public mutating func resignedActive(at moment: Moment) { backgroundSince = moment.clock }
 
@@ -42,13 +47,12 @@ public struct AutoLockDeadlines: Sendable {
         return check(at: moment, settings)
     }
 
+    /// Also to be called right before the Mac sleeps, so that no use goes unnoticed between
+    /// the last check and the sleep, and no idle time gets lost.
     public mutating func check(at moment: Moment, _ settings: LockSettings) -> LockReason? {
-        let awake = last.awake.duration(to: moment.awake)
-        asleep += last.clock.duration(to: moment.clock) - awake
-        let unused = max(idle(at: moment), asleep)
-        if moment.idle < awake { asleep = .zero } // used since the last check
-        last = moment
-        if settings.idleMinutes > 0, unused >= .seconds(settings.idleMinutes * 60) { return .idle }
+        let inactivity = inactivity(at: moment)
+        (unused, last) = (inactivity.now, moment)
+        if settings.idleMinutes > 0, max(inactivity.now, inactivity.beforeWaking) >= .seconds(settings.idleMinutes * 60) { return .idle }
         if settings.backgroundMinutes > 0, let backgroundSince,
            backgroundSince.duration(to: moment.clock) >= .seconds(settings.backgroundMinutes * 60) { return .background }
         return nil
@@ -58,7 +62,7 @@ public struct AutoLockDeadlines: Sendable {
     /// come first. At least every 10 seconds, because the settings can change.
     public func nextCheck(after moment: Moment, _ settings: LockSettings) -> Duration {
         var left: [Duration] = [.seconds(10)]
-        if settings.idleMinutes > 0 { left.append(.seconds(settings.idleMinutes * 60) - idle(at: moment)) }
+        if settings.idleMinutes > 0 { left.append(.seconds(settings.idleMinutes * 60) - inactivity(at: moment).now) }
         if settings.backgroundMinutes > 0, let backgroundSince {
             left.append(.seconds(settings.backgroundMinutes * 60) - backgroundSince.duration(to: moment.clock))
         }

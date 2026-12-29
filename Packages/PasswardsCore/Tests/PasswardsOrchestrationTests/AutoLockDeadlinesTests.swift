@@ -90,6 +90,46 @@ struct AutoLockDeadlinesTests {
         #expect(deadlines.check(at: after(765, idle: 0.5, asleep: 750), settings(idle: 10)) == .idle)
     }
 
+    // MARK: Not used before, during and after a sleep (PW-07A)
+
+    @Test("Idle time before a sleep and the sleep itself add up", arguments: [
+        (idle: 40.0, asleep: 30.0, expected: .idle), (40, 20, .idle), (40, 19, nil), (0, 59, nil),
+    ] as [(idle: Double, asleep: Double, expected: LockReason?)], [false, true])
+    func idleThenAsleep(_ time: (idle: Double, asleep: Double, expected: LockReason?), isActivated: Bool) {
+        var deadlines = AutoLockDeadlines(isActive: false, at: start)
+        #expect(deadlines.check(at: after(100, idle: time.idle), settings(idle: 1)) == nil)
+        // Woken by a key press, which starts the Mac's idle time again.
+        let awake = after(100 + time.asleep + 0.5, idle: 0.4, asleep: time.asleep)
+        #expect((isActivated ? deadlines.becomesActive(at: awake, settings(idle: 1)) : deadlines.check(at: awake, settings(idle: 1)))
+                == time.expected)
+    }
+
+    @Test("They also add up if the Mac wakes without being used")
+    func wakesUnused() {
+        var deadlines = AutoLockDeadlines(isActive: true, at: start)
+        #expect(deadlines.check(at: after(20, idle: 20), settings(idle: 1)) == nil)
+        #expect(deadlines.check(at: after(35, idle: 25, asleep: 10), settings(idle: 1)) == nil)
+        #expect(deadlines.nextCheck(after: after(52, idle: 42, asleep: 10), settings(idle: 1)) == .seconds(8))
+        #expect(deadlines.check(at: after(52, idle: 32, asleep: 20), settings(idle: 1)) == nil)
+        #expect(deadlines.check(at: after(60, idle: 40, asleep: 20), settings(idle: 1)) == .idle)
+    }
+
+    @Test("Use after a sleep starts all of it again")
+    func usedAfterSleep() {
+        var deadlines = AutoLockDeadlines(isActive: true, at: start)
+        #expect(deadlines.check(at: after(30, idle: 30), settings(idle: 1)) == nil)
+        #expect(deadlines.check(at: after(55, idle: 1, asleep: 20), settings(idle: 1)) == nil)
+        #expect(deadlines.check(at: after(100, idle: 46, asleep: 20), settings(idle: 1)) == nil)
+        #expect(deadlines.check(at: after(114, idle: 60, asleep: 20), settings(idle: 1)) == .idle)
+    }
+
+    @Test("A shorter limit doesn't lock while the Mac is being used")
+    func shorterLimit() {
+        var deadlines = AutoLockDeadlines(isActive: true, at: start)
+        #expect(deadlines.check(at: after(90, idle: 90), settings(idle: 10)) == nil)
+        #expect(deadlines.check(at: after(95, idle: 1), settings(idle: 1)) == nil)
+    }
+
     @Test("Short sleeps with use in between don't add up")
     func usedBetweenSleeps() {
         var deadlines = AutoLockDeadlines(isActive: true, at: start)
