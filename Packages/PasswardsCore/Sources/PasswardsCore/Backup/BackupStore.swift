@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -54,29 +55,34 @@ public struct BackupStore: Sendable {
     /// are marked `pending` with no CloudKit metadata so they re-sync cleanly.
     ///
     /// One transaction decides: until it is committed, an error or a crash leaves the old
-    /// vault with all its files, and from then on the restored one is complete.
+    /// vault with all its files, and from then on the restored one is complete. No file of
+    /// the restored vault is written after the commit, where a failure would come too late.
     ///   1. Pre-flight the free space the attachment ciphertext needs, BEFORE we
     ///      touch anything (`insufficientDiskSpace` aborts with the old vault intact).
-    ///   2. Write the attachment ciphertext that isn't here yet. Files that are here stay
-    ///      untouched: a restored attachment keeps its ID, and its ciphertext is never
-    ///      rewritten, so the one here is the same (unless one of the two is damaged).
-    ///      After an error the new files are removed again; after a crash
-    ///      `AttachmentStore.collectGarbage` does it.
-    ///   3. Clear + re-insert every row in ONE transaction. `syncMeta` is in the wipe
+    ///   2. In the transaction, so that nobody removes files meanwhile: write the attachment
+    ///      ciphertext that isn't here yet or is damaged, see `putFiles`. After an error
+    ///      that is undone; after a crash `AttachmentStore.collectGarbage` removes the new
+    ///      files, and a repaired one is as good for the old vault.
+    ///   3. Clear + re-insert every row in the same transaction. `syncMeta` is in the wipe
     ///      list so the CKSyncEngine state token is reset: on the next `start()` the
     ///      device re-bootstraps a full fetch against the server instead of resuming
     ///      from a stale token and silently dropping already-synced items the backup
     ///      doesn't contain. What the app still has to do is noted there too.
-    ///   4. Only now replace files that differ and prune those of the replaced vault.
-    ///      Nothing here can fail the restore any more.
+    ///   4. Only now remove the files of the replaced vault. If that fails, they are only in
+    ///      the way.
     ///
     /// `passwordChanged`: `account` has a password that was chosen just now. That is
     /// noted in the same transaction, or a crash right after it would let the first sync
     /// bring the older password back from iCloud.
     ///
+    /// `masterKey` tells which of two different copies of a file is the good one. Without it
+    /// that is the backup's.
+    ///
     /// Returns the account as it was stored.
     @discardableResult
-    public func restore(account: AccountRecord, contents: BackupContents, passwordChanged: Bool = false) async throws -> AccountRecord {
+    public func restore(
+        account: AccountRecord, contents: BackupContents, masterKey: SymmetricKey? = nil, passwordChanged: Bool = false
+    ) async throws -> AccountRecord {
         // The IDs become file names, and a crafted backup could name a path elsewhere.
         let attachmentIDs = Set(contents.attachments.map(\.id))
         guard attachmentIDs.allSatisfy({ UUID(uuidString: $0) != nil }), attachmentIDs.isSuperset(of: contents.attachmentFiles.keys) else {
@@ -85,25 +91,25 @@ public struct BackupStore: Sendable {
         try FileManager.default.createDirectory(at: attachmentsDirectory, withIntermediateDirectories: true)
         try ensureDiskSpace(for: contents.attachmentFiles)
 
-        var added: [URL] = [], different: [URL: Data] = [:]
-        let stored: AccountRecord
-        do {
-            for (id, data) in contents.attachmentFiles {
-                let url = attachmentsDirectory.appendingPathComponent(id)
-                if let current = try? Data(contentsOf: url) {
-                    if current != data { different[url] = data }
-                } else {
-                    try data.write(to: url, options: .atomic)
-                    added.append(url)
+        let stored = try await database.writer.writeWithoutTransaction { db in
+            var before: [URL: Data?] = [:]
+            do {
+                var stored: AccountRecord?
+                try db.inTransaction(.immediate) {
+                    try putFiles(of: contents, masterKey: masterKey, before: &before)
+                    stored = try Self.replaceRows(db, account: account, contents: contents, passwordChanged: passwordChanged)
+                    return .commit
                 }
+                guard let stored else { throw StoreError.noAccount }
+                return stored
+            } catch {
+                for (url, data) in before {
+                    if let data { try? data.write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
+                }
+                throw error
             }
-            stored = try await replaceRows(account: account, contents: contents, passwordChanged: passwordChanged)
-        } catch {
-            for url in added { try? FileManager.default.removeItem(at: url) }
-            throw error
         }
 
-        for (url, data) in different { try? data.write(to: url, options: .atomic) }
         // Until the write-ahead log is on the disk for good, a power failure could undo the
         // commit, and the old vault would need its files. If it can't be written now
         // (somebody is reading), `collectGarbage` removes them at a later launch.
@@ -115,46 +121,69 @@ public struct BackupStore: Sendable {
         return stored
     }
 
-    private func replaceRows(account: AccountRecord, contents: BackupContents, passwordChanged: Bool) async throws -> AccountRecord {
-        try await database.writer.write { db in
-            for table in ["itemVersion", "attachment", "item", "vault", "account", "tombstone", "accountKeyBackup", "syncMeta"] {
-                try db.execute(sql: "DELETE FROM \(table)")
-            }
-
-            try account.insert(db)
-            if passwordChanged { try AppDatabase.markAccountLocallyChanged(db) }
-            try AppDatabase.setSyncMetaValue(db, Data([1]), key: AppDatabase.touchIDOutdatedKey)
-
-            for vault in contents.vaults {
-                var v = vault
-                v.syncState = "pending"
-                v.ckSystemFields = nil
-                try v.insert(db)
-            }
-            for item in contents.items {
-                var i = item
-                i.syncState = "pending"
-                i.ckSystemFields = nil
-                // Another 30 days, or an old backup's trash would be emptied at the first sync.
-                if i.trashedAt != nil { i.trashedAt = Date() }
-                try i.insert(db)
-            }
-            for version in contents.itemVersions {
-                var ver = version
-                ver.id = nil // let the autoincrement assign a fresh row id
-                try ver.insert(db)
-            }
-            for attachment in contents.attachments {
-                var a = attachment
-                if ![AttachmentRecord.added, AttachmentRecord.dropped].contains(a.syncState) { a.syncState = "pending" }
-                try a.insert(db)
-            }
-            if let collections = contents.collections {
-                try AppDatabase.setSyncMetaValue(db, collections, key: CollectionStore.key)
-            }
-            guard let stored = try AccountRecord.fetchOne(db) else { throw StoreError.noAccount }
-            return stored
+    /// Writes the files that are missing here or damaged. `before` gets what was there.
+    ///
+    /// An attachment is encrypted once, under an ID and an item key of its own that never
+    /// change. So if the copy here isn't the backup's, one of the two is damaged. A good
+    /// one here always stays: it may be the only one, and until the commit the vault that
+    /// is here needs it.
+    private func putFiles(of contents: BackupContents, masterKey: SymmetricKey?, before: inout [URL: Data?]) throws {
+        for (id, data) in contents.attachmentFiles {
+            let url = attachmentsDirectory.appendingPathComponent(id)
+            let current = try? Data(contentsOf: url)
+            if let current, current == data || Self.opens(current, attachment: id, of: contents, masterKey) { continue }
+            try data.write(to: url, options: .atomic)
+            before.updateValue(current, forKey: url)
         }
+    }
+
+    private static func opens(_ file: Data, attachment id: String, of contents: BackupContents, _ masterKey: SymmetricKey?) -> Bool {
+        guard let masterKey, let itemID = contents.attachments.first(where: { $0.id == id })?.itemId,
+              let item = contents.items.first(where: { $0.id == itemID }),
+              let vault = contents.vaults.first(where: { $0.id == item.vaultId }),
+              let vaultKey = try? EncryptedBlob.unwrapKey(vault.encVaultKey, under: masterKey, aad: "vault:\(vault.id)"),
+              let itemKey = try? EncryptedBlob.unwrapKey(item.encItemKey, under: vaultKey, aad: "item:\(item.id)") else { return false }
+        return (try? EncryptedBlob.open(file, key: itemKey, aad: "attachfile:\(id)")) != nil
+    }
+
+    private static func replaceRows(_ db: Database, account: AccountRecord, contents: BackupContents, passwordChanged: Bool) throws -> AccountRecord {
+        for table in ["itemVersion", "attachment", "item", "vault", "account", "tombstone", "accountKeyBackup", "syncMeta"] {
+            try db.execute(sql: "DELETE FROM \(table)")
+        }
+
+        try account.insert(db)
+        if passwordChanged { try AppDatabase.markAccountLocallyChanged(db) }
+        try AppDatabase.setSyncMetaValue(db, Data([1]), key: AppDatabase.touchIDOutdatedKey)
+
+        for vault in contents.vaults {
+            var v = vault
+            v.syncState = "pending"
+            v.ckSystemFields = nil
+            try v.insert(db)
+        }
+        for item in contents.items {
+            var i = item
+            i.syncState = "pending"
+            i.ckSystemFields = nil
+            // Another 30 days, or an old backup's trash would be emptied at the first sync.
+            if i.trashedAt != nil { i.trashedAt = Date() }
+            try i.insert(db)
+        }
+        for version in contents.itemVersions {
+            var ver = version
+            ver.id = nil // let the autoincrement assign a fresh row id
+            try ver.insert(db)
+        }
+        for attachment in contents.attachments {
+            var a = attachment
+            if ![AttachmentRecord.added, AttachmentRecord.dropped].contains(a.syncState) { a.syncState = "pending" }
+            try a.insert(db)
+        }
+        if let collections = contents.collections {
+            try AppDatabase.setSyncMetaValue(db, collections, key: CollectionStore.key)
+        }
+        guard let stored = try AccountRecord.fetchOne(db) else { throw StoreError.noAccount }
+        return stored
     }
 
     /// Ensures the volume backing the attachments directory can hold the backup's

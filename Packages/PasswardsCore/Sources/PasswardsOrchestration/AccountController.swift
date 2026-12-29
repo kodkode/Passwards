@@ -887,7 +887,8 @@ public final class AccountController {
             // it. An account never changes its Secret Key, so this is right for the vault
             // that is here now, too, if it has the same account.
             if keyBefore != secretKey { try secretKeys.save(secretKey, accountID: accountToStore.id) }
-            stored = try await store.restore(account: accountToStore, contents: contents, passwordChanged: passwordChanged)
+            stored = try await store.restore(
+                account: accountToStore, contents: contents, masterKey: masterKey, passwordChanged: passwordChanged)
         } catch {
             // The vault is as it was.
             if let keyBefore {

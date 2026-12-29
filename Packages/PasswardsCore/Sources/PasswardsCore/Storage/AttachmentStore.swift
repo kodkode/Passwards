@@ -203,7 +203,7 @@ public struct AttachmentStore: Sendable {
             }
             return (files, reuploads)
         }
-        for id in files { try? FileManager.default.removeItem(at: fileURL(id)) }
+        await database.removeFiles(files, in: directory)
         return reuploads
     }
 
@@ -229,6 +229,6 @@ public struct AttachmentStore: Sendable {
                 return try !hasDraft && row.syncState == AttachmentRecord.added && row.delete(db)
             }
         }
-        for file in unused { try? FileManager.default.removeItem(at: file) }
+        await database.removeFiles(unused.map(\.lastPathComponent), in: directory)
     }
 }

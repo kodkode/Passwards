@@ -200,9 +200,11 @@ struct SyncStopTests {
         #expect(try await database.syncMetaValue(key: SyncEngine.stateKey) == nil)
     }
 
+    private enum Deletion: CaseIterable { case item, noLongerUsed, neverUsed }
+
     /// The files go after the rows, and in between the vault can be replaced.
-    @Test("A deletion leaves the file of an attachment that is back")
-    func restoredDuringDeletion() async throws {
+    @Test("A deletion leaves the file of an attachment that is back", arguments: Deletion.allCases)
+    private func restoredDuringDeletion(_ deletion: Deletion) async throws {
         let zone = SyncTestZone()
         let a = try await SyncTestDevice.make(zone)
         let (item, file) = try await a.env.itemWithFile(vaultID: a.env.vault.id)
@@ -212,14 +214,30 @@ struct SyncStopTests {
         }
         let watcher = AfterCommit {
             database.writer.asyncWrite({ db in
-                try itemRow.insert(db)
-                try fileRow.insert(db)
+                try itemRow.save(db)
+                try fileRow.save(db)
             }, completion: { _, _ in })
         }
-        database.writer.add(transactionObserver: watcher, extent: .databaseLifetime)
-        try await a.env.items.deletePermanently(itemID: item.id)
+        let store = try AttachmentStore(database: database, keyStore: a.env.keyStore)
+        switch deletion {
+        case .item:
+            database.writer.add(transactionObserver: watcher, extent: .databaseLifetime)
+            try await a.env.items.deletePermanently(itemID: item.id)
+        case .noLongerUsed:
+            var item = item
+            item.details.sections = []
+            try await a.env.items.update(item)
+            try await database.writer.write { try $0.execute(sql: "DELETE FROM itemVersion") }
+            database.writer.add(transactionObserver: watcher, extent: .databaseLifetime)
+            _ = try await store.removeDropped()
+        case .neverUsed:
+            try await database.writer.write { try $0.execute(sql: "UPDATE attachment SET syncState = 'added'") }
+            database.writer.add(transactionObserver: watcher, extent: .databaseLifetime)
+            try await store.collectGarbage(olderThan: -60)
+        }
 
-        #expect(try await a.env.row(item.id) != nil)
+        #expect(watcher.hasRun)
+        #expect(try await database.writer.read { try AttachmentRecord.exists($0, key: file) })
         #expect(FileManager.default.fileExists(atPath: database.attachmentsDirectory.appendingPathComponent(file).path))
     }
 
@@ -227,6 +245,7 @@ struct SyncStopTests {
     private final class AfterCommit: TransactionObserver, @unchecked Sendable {
         private var action: (() -> Void)?
         init(_ action: @escaping () -> Void) { self.action = action }
+        var hasRun: Bool { action == nil }
         func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool { true }
         func databaseDidChange(with event: DatabaseEvent) {}
         func databaseDidCommit(_ db: Database) {

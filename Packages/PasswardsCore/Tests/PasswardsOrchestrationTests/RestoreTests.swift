@@ -343,5 +343,76 @@ extension TouchIDDueTests {
                 #expect(try Data(contentsOf: url) == contents.attachmentFiles[id])
             }
         }
+
+        // MARK: Damaged files (PW-03A)
+
+        /// The same account, and the file of the item in the backup.
+        private func situationWithFile() async throws -> (Situation, url: URL, inBackup: Data) {
+            let situation = try await situation(.sameAccount)
+            let contents = try BackupArchive.openContents(BackupArchive.decode(situation.backup.data), masterKey: situation.backup.account.masterKey)
+            let id = try #require(contents.attachments.first?.id)
+            return (situation, situation.device.files.appendingPathComponent(id), try #require(contents.attachmentFiles[id]))
+        }
+
+        @Test("A damaged file is replaced by the backup's, or the restore fails", arguments: [false, true])
+        func damagedFile(isRefused: Bool) async throws {
+            let (situation, url, inBackup) = try await situationWithFile()
+            let folder = situation.device.files.path
+            try Data("damaged".utf8).write(to: url)
+            if isRefused { try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder) }
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+            if isRefused {
+                await #expect(throws: (any Error).self) { try await restore(situation, with: .password) }
+                #expect(try await situation.core.itemRepository?.allItems().count == situation.titles.count)
+                #expect(try await situation.core.database?.syncMetaValue(key: SyncEngine.stateKey) == Self.token)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+            }
+            try await restore(situation, with: .password)
+            #expect(try Data(contentsOf: url) == inBackup)
+            #expect(try await contents(of: situation.core) == ["saved"])
+        }
+
+        /// What a crash leaves before, during and after the moment the vault is replaced.
+        private func crashes(_ situation: Situation) async throws -> [(moment: String, device: TestDevice)] {
+            var copies: [(moment: String, device: TestDevice)] = []
+            func copy(_ moment: String) {
+                do { copies.append((moment, try situation.device.copy())) } catch { Issue.record(error) }
+            }
+            let watcher = CommitWatcher()
+            watcher.willCommit = { copy("before commit") }
+            watcher.didCommit = { _ in copy("after commit") }
+            situation.core.database?.writer.add(transactionObserver: watcher, extent: .databaseLifetime)
+            try await restore(situation, with: .password)
+            return copies
+        }
+
+        @Test("A crash never leaves a damaged file with the restored vault")
+        func damagedFileAndCrash() async throws {
+            let (situation, url, _) = try await situationWithFile()
+            try Data("damaged".utf8).write(to: url)
+            var restored = 0
+            for copy in try await crashes(situation) {
+                let core = await copy.device.launch()
+                guard try await core.database?.writer.read({ try ItemRecord.fetchCount($0) }) == 1 else { continue }
+                restored += 1
+                try await core.unlock(password: "backup-password")
+                #expect(try await contents(of: core) == ["saved"], Comment(rawValue: copy.moment))
+            }
+            #expect(restored > 0)
+        }
+
+        /// The other way round: the only good copy is the one that is here.
+        @Test("A damaged file in the backup doesn't replace a good one")
+        func damagedFileInBackup() async throws {
+            let (situation, url, inBackup) = try await situationWithFile()
+            try Data("damaged".utf8).write(to: url)
+            let damaged = Backup(account: situation.backup.account, code: situation.backup.code, data: try await situation.core.makeBackupData())
+            try inBackup.write(to: url)
+            let core = situation.core
+            try await core.restoreBackup(
+                fileData: damaged.data, password: "old-password", typedSecretKey: damaged.account.secretKey.formatted)
+            #expect(try Data(contentsOf: url) == inBackup)
+            #expect(try await contents(of: core) == ["saved", "later"])
+        }
     }
 }
