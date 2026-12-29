@@ -8,12 +8,13 @@ import GRDB
 /// name. None of them can know whether the one that deleted it had seen the newest
 /// version; only this device can. So a deletion covers what was seen here and nothing
 /// else: it is sent after a complete fetch that began later, and an item that turns out
-/// to have a newer version stays, with its files and its vault.
+/// to have a newer version stays, with its files and its vault. One such check allows one
+/// request; a retry needs a new one.
 extension SyncEngine {
     // MARK: Sending
 
     static let firstCheckDelay = Duration.seconds(2)
-    /// A deletion that couldn't be sent by then has to be compared again.
+    /// The longest a check can wait for its request, for example if the Mac sleeps in between.
     static let checkLifetime = Duration.seconds(60)
 
     /// Everything deleted here that iCloud hasn't heard of. Leaves out an item that iCloud
@@ -48,15 +49,26 @@ extension SyncEngine {
     func noteChecked(_ names: Set<String>) {
         guard !hasFailures, !fetchFailed else { return }
         checkedDeletions = (names, .now)
-        deletionCheckDelay = Self.firstCheckDelay
+    }
+
+    /// These go into a request. If that fails, or its answer gets lost, another device may
+    /// have uploaded something by the time of the retry.
+    func useCheck(for names: [String]) {
+        checkedDeletions?.names.subtract(names)
+    }
+
+    /// Longer each time until a deletion gets through. A check that succeeds isn't enough:
+    /// if only the deletion keeps failing, that would go on every few seconds.
+    func nextDeletionCheckDelay() -> Duration {
+        defer { deletionCheckDelay = min(deletionCheckDelay * 2, .seconds(900)) }
+        return deletionCheckDelay
     }
 
     /// Syncs soon if a deletion still has to be compared, and less and less often while
     /// that fails: nothing else would send it once the device is online again.
     func scheduleDeletionCheck() async {
         guard let unchecked = try? await deletionsToCheck(), !unchecked.isEmpty, deletionCheck == nil, engine != nil else { return }
-        let delay = deletionCheckDelay
-        deletionCheckDelay = min(delay * 2, .seconds(900))
+        let delay = nextDeletionCheckDelay()
         deletionCheck = Task {
             try? await Task.sleep(for: delay)
             deletionCheck = nil
@@ -70,6 +82,7 @@ extension SyncEngine {
     func noteDeleted(_ recordIDs: [CKRecord.ID]) async -> Bool {
         let names = recordIDs.map(\.recordName)
         checkedDeletions?.names.subtract(names)
+        if !names.isEmpty { deletionCheckDelay = Self.firstCheckDelay }
         return (try? await database.writer.write { db in
             var isBack = false
             for name in names {

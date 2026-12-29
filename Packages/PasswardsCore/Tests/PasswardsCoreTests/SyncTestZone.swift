@@ -54,6 +54,11 @@ final class SyncTestZone: @unchecked Sendable { // used by one test at a time
     var vaultNames: Set<String> { Set(records.keys.filter { $0.hasPrefix("vault-") }) }
 }
 
+extension SyncEngine {
+    /// As at the end of the send in `manualSync`.
+    func endCheck() { checkedDeletions = nil }
+}
+
 /// One device: a real database and sync engine, with `SyncTestZone` in CloudKit's place.
 final class SyncTestDevice {
     let env: TestEnvironment
@@ -62,6 +67,8 @@ final class SyncTestDevice {
     private var token = 0
     /// iCloud accepts what is sent, but the app quits before it hears that.
     var losesAnswers = false
+    /// The request with the deletions is sent, but doesn't reach iCloud.
+    var failsDeletions = false
 
     init(_ env: TestEnvironment, _ zone: SyncTestZone) {
         (self.env, self.zone, engine) = (env, zone, zone.engine(env.database))
@@ -159,11 +166,17 @@ final class SyncTestDevice {
                     if !losesAnswers { await engine.markSynced(record) }
                 }
             }
-            for name in deletions where !heldBack.contains(name) {
+            let request = deletions.filter { !heldBack.contains($0) }
+            await engine.useCheck(for: request) // see `nextRecordZoneChangeBatch`
+            for name in request where !failsDeletions {
                 zone.delete(name, from: self)
+                if losesAnswers { continue }
                 if await engine.noteDeleted([engine.recordID(name)]) { isDone = false }
             }
-            if isDone { return round }
+            if isDone {
+                await engine.endCheck()
+                return round
+            }
         }
         Issue.record("still conflicting after 6 rounds")
         return .max

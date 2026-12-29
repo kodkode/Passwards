@@ -297,6 +297,77 @@ struct StaleDeletionTests {
         #expect(try await s.deleter.env.database.takeReturnedItems().isEmpty)
     }
 
+    enum Trouble: CaseIterable { case notSent, failed, answerLost }
+
+    @Test("A deletion that didn't get through is compared again before it is retried", arguments: Deleted.allCases, Trouble.allCases)
+    func retried(what: Deleted, trouble: Trouble) async throws {
+        for restarts in [false, true] {
+            let s = try await setup()
+            try await delete(what, s)
+            let deletions = try await s.deleter.env.tombstones()
+            s.deleter.failsDeletions = trouble == .failed
+            s.deleter.losesAnswers = trouble == .answerLost
+            try await s.deleter.push(except: trouble == .notSent ? Set(deletions) : [])
+            (s.deleter.failsDeletions, s.deleter.losesAnswers) = (false, false)
+            #expect(s.zone.itemNames.contains("item-\(s.item.id)") == (trouble != .answerLost))
+            #expect(try await s.deleter.engine.deletionsToSend().isEmpty)
+            #expect(try await s.deleter.engine.deletionsToCheck() == Set(deletions))
+
+            try await s.editor.edit(s.item.id, notes: "change before the retry")
+            try await s.editor.push()
+            if restarts { try await s.deleter.relaunch() }
+            try await s.deleter.push()
+            try await s.editor.pull()
+            #expect(try await s.editor.env.items.item(id: s.item.id)?.details.notes == "change before the retry")
+            // With a lost answer, the other item is gone and only the vault comes back.
+            try await expectSettled(s, items: what == .vault ? [s.item.id] : [s.item.id, s.other.id], vaults: [s.home.id, s.travel.id])
+        }
+    }
+
+    @Test("While the fetch works but the deletion fails, the retries become rare; one that gets through resets that")
+    func retriesBecomeRare() async throws {
+        let s = try await setup(), engine = s.deleter.engine
+        try await delete(.item, s)
+        s.deleter.failsDeletions = true
+        var delays: [Duration] = []
+        for _ in 1...12 {
+            try await s.deleter.push()
+            #expect(try await !engine.deletionsToCheck().isEmpty)
+            delays.append(await engine.nextDeletionCheckDelay())
+        }
+        #expect(delays == [2, 4, 8, 16, 32, 64, 128, 256, 512, 900, 900, 900].map { .seconds($0) })
+
+        s.deleter.failsDeletions = false
+        try await s.deleter.push()
+        #expect(try await engine.deletionsToCheck().isEmpty)
+        #expect(await engine.nextDeletionCheckDelay() == SyncEngine.firstCheckDelay)
+    }
+
+    @Test("A check allows one request, and leaves the deletions that weren't in it")
+    func oneRequest() async throws {
+        let s = try await setup(), engine = s.deleter.engine
+        try await delete(.vault, s)
+        let all = try await engine.deletionsToCheck(), first = "item-\(s.item.id)"
+        try await s.deleter.pull()
+        await engine.noteChecked(all)
+        await engine.useCheck(for: [first])
+        #expect(try await Set(engine.deletionsToSend()) == all.subtracting([first])) // the next batch of the same send
+        #expect(try await engine.deletionsToCheck().contains(first))
+    }
+
+    @Test("Without a newer version, a retried deletion still goes through", arguments: Deleted.allCases, Trouble.allCases)
+    func retriedUnchanged(what: Deleted, trouble: Trouble) async throws {
+        let s = try await setup()
+        try await delete(what, s)
+        let deletions = try await s.deleter.env.tombstones()
+        s.deleter.failsDeletions = trouble == .failed
+        s.deleter.losesAnswers = trouble == .answerLost
+        try await s.deleter.push(except: trouble == .notSent ? Set(deletions) : [])
+        (s.deleter.failsDeletions, s.deleter.losesAnswers) = (false, false)
+        try await expectSettled(s, items: what == .vault ? [] : [s.other.id], vaults: what == .vault ? [s.home.id] : [s.home.id, s.travel.id])
+        #expect(try await s.deleter.env.database.takeReturnedItems().isEmpty)
+    }
+
     @Test("Deleted by an earlier version of the app: only a later change comes back", arguments: [false, true])
     func earlierVersion(changesLater: Bool) async throws {
         let s = try await setup()

@@ -69,7 +69,7 @@ public actor SyncEngine {
     /// queued again.
     private var uploadProblem: String?
     /// The deletions made here that a complete fetch has been compared with, and when.
-    /// Only these are sent, see `SyncEngine+Deletions`.
+    /// Only these are sent, once, see `SyncEngine+Deletions`.
     var checkedDeletions: (names: Set<String>, at: ContinuousClock.Instant)?
     var deletionCheck: Task<Void, Never>?
     var deletionCheckDelay = SyncEngine.firstCheckDelay
@@ -177,20 +177,24 @@ public actor SyncEngine {
             if let unsavedState { await saveState(unsavedState) }
         }
         do {
-            // What was deleted here goes out only after a fetch that began later.
-            let deletions = try await deletionsToCheck()
-            if !deletions.isEmpty {
-                let wasFetching = isFetching
-                fetchFailed = false
-                try await engine.fetchChanges()
-                if wasFetching { try await engine.fetchChanges() } // the first may be the one that was running
-                guard self.engine != nil else { return }
-                await settleFetched()
-                noteChecked(deletions)
-                await queuePendingChanges()
-                guard self.engine != nil else { return }
+            do {
+                // What was deleted here goes out only after a fetch that began later, and
+                // that counts for this send only, however it ends.
+                defer { checkedDeletions = nil }
+                let deletions = try await deletionsToCheck()
+                if !deletions.isEmpty {
+                    let wasFetching = isFetching
+                    fetchFailed = false
+                    try await engine.fetchChanges()
+                    if wasFetching { try await engine.fetchChanges() } // the first may be the one that was running
+                    guard self.engine != nil else { return }
+                    await settleFetched()
+                    noteChecked(deletions)
+                    await queuePendingChanges()
+                    guard self.engine != nil else { return }
+                }
+                try await engine.sendChanges()
             }
-            try await engine.sendChanges()
             try await engine.fetchChanges()
             // An event may have halted sync meanwhile; keep that status.
             guard self.engine != nil else { return }
@@ -596,9 +600,11 @@ extension SyncEngine: CKSyncEngineDelegate {
             }
         }
 
-        return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { [weak self] recordID in
+        let batch = await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { [weak self] recordID in
             await self?.buildRecord(recordName: recordID.recordName)
         }
+        useCheck(for: batch?.recordIDsToDelete.map(\.recordName) ?? []) // each batch is one request
+        return batch
     }
 
     // MARK: Building outgoing records
