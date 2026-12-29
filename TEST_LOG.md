@@ -216,6 +216,8 @@ Add a new row each time you run the tests, so we can compare over time.
 | 2026-12-30 | 00:18–00:20 IST | swift test (full suite), Mac and iOS Debug builds, node --test | ✅ 498 + 173 passed, extension 57/57, both builds succeeded | After PW-07A and PW-06A. Not run: the tests that click and type in the real apps, because they take the keyboard focus. |
 | 2026-12-30 | 00:34–00:41 IST | swift test (lock suites), node --test, headless Chromium with the real extension and a made-up app | ✅ after the fixes | PW-07B (unannounced sleep), PW-06B (fill approved after a reload), PW-06C (abandoned step one) and three smaller cases. Every new regression test failed on the old code first. 10 + 22 deliberate breaks noticed. The headless run found one of the smaller cases; all 5 scenarios right afterwards. |
 | 2026-12-30 | 00:41 IST | swift test (full suite), Mac and iOS Debug builds, node --test | ✅ 498 + 176 passed, extension 65/65, both builds succeeded | Final code of PW-07B, PW-06B and PW-06C. Not run: the tests that click and type in the real apps, because they take the keyboard focus. |
+| 2026-12-30 | 00:58–01:01 IST | node --test, headless Chromium with the real extension and a made-up app | ✅ 72/72 after the fix, 3 of 3 scenarios | PW-06D (stale name from step one) and the sign-in that turns into a change-password form on the same page. 4 new tests failed on the reviewed code (8b940fe). 24 deliberate breaks noticed. |
+| 2026-12-30 | 01:00 IST | swift test (full suite), Mac and iOS Debug builds | ✅ 498 + 176 passed, both builds succeeded | After PW-06D; only an extension test was added afterwards. Not run: the tests that click and type in the real apps, because they take the keyboard focus. |
 
 <!--
 To add a row, copy the line below and fill it in:
