@@ -368,21 +368,22 @@ function saveOffer(entry, check, lastFilledID) {
   };
 }
 
-// The login filled last in each tab: whose password a sign-in there was about. It
-// counts for one sign-in, because the next one may be typed by hand for another login
-// with the same username.
+// Who is signing in, in each tab: the login filled last, and the name sent in step one of
+// a two-step sign-in. A filled login counts for one sign-in, because the next one may be
+// typed by hand for another login with the same username.
 function createFills(now = Date.now) {
   const byTab = new Map();
   const pages = new Map(); // how many pages each tab has shown
+  const names = new Map(); // tabId -> { url, username, at, signedIn }
   return {
     // To be asked before waiting for something: another number later means that the page
     // it was for is gone.
     page(tabId) { return pages.get(tabId) ?? 0; },
     // `onlyUsername`: step one of a sign-in, so it goes on with the next page. Returns a
-    // function that undoes it.
-    add(tabId, url, itemID, onlyUsername = false, page = this.page(tabId)) {
+    // function that undoes it. `username` is the name that was filled, if it is known.
+    add(tabId, url, itemID, onlyUsername = false, page = this.page(tabId), username = undefined) {
       if (page !== this.page(tabId)) return () => {};
-      const before = byTab.get(tabId), fill = { url, itemID, onlyUsername, at: now() };
+      const before = byTab.get(tabId), fill = { url, itemID, onlyUsername, username, at: now() };
       byTab.set(tabId, fill);
       return () => {
         if (byTab.get(tabId) !== fill) return;
@@ -397,12 +398,20 @@ function createFills(now = Date.now) {
     },
     // Step one is sent. Once more from another page, or with another name, is another
     // sign-in, typed by hand.
-    usernameSent(tabId, username) {
+    usernameSent(tabId, url, username) {
+      names.set(tabId, { url, username, at: now() });
       const fill = byTab.get(tabId);
       if (!fill?.onlyUsername || fill.signedIn) return;
       const sent = { username, page: this.page(tabId) };
       if (fill.sent && (fill.sent.username !== sent.username || fill.sent.page !== sent.page)) byTab.delete(tabId);
       else fill.sent = sent;
+    },
+    // For a page that doesn't show the name. A form for changing a password belongs to
+    // whoever has signed in, not to a name for which no password was sent or accepted.
+    username(tabId, url, kind) {
+      const name = names.get(tabId);
+      if (!name || now() - name.at > CAPTURE_TTL || !sameOrigin(name.url, url)) return "";
+      return kind === "change" && !name.signedIn ? "" : name.username;
     },
     // The filled fields are gone, unless they were sent. After step one, another website
     // means that the user has given up.
@@ -410,13 +419,22 @@ function createFills(now = Date.now) {
       pages.set(tabId, this.page(tabId) + 1);
       const fill = byTab.get(tabId);
       if (fill && !fill.signedIn && !(fill.sent && sameOrigin(fill.url, url))) byTab.delete(tabId);
+      const name = names.get(tabId);
+      if (name && !name.signedIn && !sameOrigin(name.url, url)) names.delete(tabId);
     },
     // Which login a captured password belongs to, if that is known.
-    take(tabId, url, kind) {
-      const itemID = this.get(tabId, url);
+    take(tabId, url, kind, username) {
+      const name = names.get(tabId);
+      if (name && kind !== "change" && sameOrigin(name.url, url)) {
+        if (name.username === username) Object.assign(name, { signedIn: true, at: now() });
+        else names.delete(tabId); // someone else, on a page that shows the name
+      }
+      const filled = byTab.get(tabId)?.sent?.username ?? byTab.get(tabId)?.username;
+      if (kind !== "change" && username && filled && filled !== username) byTab.delete(tabId); // typed over
+      const itemID = this.get(tabId, url), fill = byTab.get(tabId);
+      if (!itemID) return undefined;
       // A new password is for whoever has signed in, and can take several attempts.
-      if (!itemID || kind === "change") return itemID;
-      const fill = byTab.get(tabId);
+      if (kind === "change") return fill.onlyUsername && !fill.signedIn ? undefined : itemID;
       if (fill.signedIn) { byTab.delete(tabId); return undefined; }
       Object.assign(fill, { signedIn: true, at: now() });
       return itemID;
@@ -425,23 +443,27 @@ function createFills(now = Date.now) {
     isNew(tabId) { return !!byTab.get(tabId) && !byTab.get(tabId).signedIn; },
     // Signed in with another password than the saved one, or not at all: perhaps as someone else.
     doubt(tabId) { if (byTab.get(tabId)?.signedIn) byTab.delete(tabId); },
+    // The site didn't accept the password, or that isn't known. The name stays for
+    // another attempt.
+    refused(tabId) {
+      this.doubt(tabId);
+      if (names.has(tabId)) names.get(tabId).signedIn = false;
+    },
     // The page had no fields for it.
     failed(tabId, itemID) {
       const fill = byTab.get(tabId);
       if (fill?.itemID === itemID && !fill.signedIn) byTab.delete(tabId);
     },
-    drop(tabId) { byTab.delete(tabId); pages.delete(tabId); },
+    drop(tabId) { for (const map of [byTab, pages, names]) map.delete(tabId); },
   };
 }
 
 const captures = createCaptures();
 const fills = createFills();
-const usernames = new Map(); // tabId -> { username, origin, at }: step one of a two-step sign-in
 
 function forgetTab(tabId) {
   captures.drop(tabId);
   fills.drop(tabId);
-  usernames.delete(tabId);
 }
 
 // ---------------------------------------------------------------- settings (no secrets)
@@ -505,7 +527,7 @@ async function fillTab({ tabId, url, itemID }) {
   const result = await chrome.tabs.sendMessage(tabId, {
     cmd: "fill-form", origin: new URL(url).origin, username: creds.username, password: creds.password,
   });
-  if (result?.filled) fills.add(tabId, url, itemID, result.onlyUsername, page);
+  if (result?.filled) fills.add(tabId, url, itemID, result.onlyUsername, page, creds.username);
   return result;
 }
 
@@ -580,7 +602,7 @@ const PAGE_COMMANDS = {
     if (creds.password == null) return { error: creds.error ?? "Passwards is locked" };
     // Reloaded, or left, while the app asked.
     if (page !== fills.page(sender.tab.id)) return { error: "the page changed" };
-    fills.add(sender.tab.id, url, message.itemID);
+    fills.add(sender.tab.id, url, message.itemID, false, page, creds.username);
     return { username: creds.username, password: creds.password };
   },
   async "not-filled"({ itemID }, { sender }) { fills.failed(sender.tab.id, itemID); return {}; },
@@ -614,22 +636,21 @@ const PAGE_COMMANDS = {
   async "page-shown"(message, { url, sender }) { fills.pageLoaded(sender.tab.id, url); return {}; },
 
   async "remember-username"(message, { url, sender }) {
-    usernames.set(sender.tab.id, { username: message.username, origin: url, at: Date.now() });
-    fills.usernameSent(sender.tab.id, message.username);
+    fills.usernameSent(sender.tab.id, url, message.username);
     return {};
   },
 
   async "capture"(message, { url, sender }) {
     if (await isHidden(url)) return {};
-    const step = usernames.get(sender.tab.id);
-    const remembered = step && sameOrigin(step.origin, url) && Date.now() - step.at < CAPTURE_TTL ? step.username : "";
-    const login = { ...message.captured, username: message.captured.username || remembered };
-    const before = captures.get(sender.tab.id);
+    const { kind } = message.captured;
+    const before = captures.get(sender.tab.id), page = fills.page(sender.tab.id);
+    // The sign-in form turned into this one on the same page: perhaps because it failed.
+    if (kind === "change" && before && before.kind !== "change" && before.page === page && !before.offeredAt) fills.refused(sender.tab.id);
+    const login = { ...message.captured, username: message.captured.username || fills.username(sender.tab.id, url, kind) };
     // A double click sends the same sign-in twice, from the same page.
-    const page = fills.page(sender.tab.id);
     const isSame = before?.kind === login.kind && before.username === login.username && before.password === login.password
       && before.page === page && !fills.isNew(sender.tab.id);
-    captures.add(sender.tab.id, url, login, isSame ? before.filledID : fills.take(sender.tab.id, url, login.kind), page);
+    captures.add(sender.tab.id, url, login, isSame ? before.filledID : fills.take(sender.tab.id, url, kind, login.username), page);
     setTimeout(() => captures.get(sender.tab.id), CAPTURE_TTL + 1000); // drops it if it is still there
     return {};
   },
@@ -638,10 +659,10 @@ const PAGE_COMMANDS = {
 
   // Never answers with the password that was typed.
   async "save-offer"(message, { url, sender }) {
-    const hadOne = !!captures.get(sender.tab.id);
+    const before = captures.get(sender.tab.id);
     const entry = captures.forPage(sender.tab.id, url, message.showsLoginForm);
     if (!entry) {
-      if (hadOne) fills.doubt(sender.tab.id); // the sign-in failed, or its offer was ignored
+      if (before && message.showsLoginForm) fills.refused(sender.tab.id);
       return {};
     }
     const state = await appState(PASSIVE);

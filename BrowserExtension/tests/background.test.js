@@ -203,8 +203,8 @@ test("of two logins with the same username, the one filled on this site gets the
 
 // Two logins with the same username. The steps happen in one tab; the result is what the
 // save dialog of the last one starts with.
-async function signIns() {
-  const twin = { ...login, itemID: "j" };
+async function signIns({ username = "me" } = {}) {
+  const twin = { ...login, itemID: "j", username };
   let approval, list; // of a fill, if the user takes a while; the list of logins, if it does
   const bg = background({ answer: app({
     "credentials.query": async () => { await list; return { matches: [login, twin] }; },
@@ -344,6 +344,163 @@ test("only a login of this site can be picked", async () => {
   answerLate(); await pickedLate;
   await late.submit("typed", {}, "password");
   assert.deepEqual(await late.offered(), CHOOSE); // nor the one before, on this page
+});
+
+const change = { username: "", kind: "change" }, hidden = { username: "" };
+const elsewhere = (tab) => tab.bg.page("https://unrelated.com/", "pending-fill");
+
+test("the name of an abandoned sign-in isn't used for a change-password page (PW-06D)", async () => {
+  const after = async (...steps) => {
+    const tab = await signIns({ username: "you" });
+    for (const step of steps) await step(tab);
+    await tab.submit("new", change, "settings");
+    return tab.offered();
+  };
+  const pick = (tab) => tab.pick("i"), next = (tab) => tab.next(), load = (path) => (tab) => tab.load(path);
+  for (const start of [[pick, next], [next]]) { // picked, or typed by hand
+    assert.deepEqual(await after(...start, elsewhere, load("settings")), CHOOSE);
+    assert.deepEqual(await after(...start, load("password"), elsewhere, load("settings")), CHOOSE);
+    assert.deepEqual(await after(...start, load("password"), load("settings")), CHOOSE); // the same site
+    // Then signed in as someone else, on a page that shows both fields.
+    assert.deepEqual(await after(...start, load("login"), (tab) => tab.submit("saved-secret", { username: "you" }),
+      load("home"), (tab) => tab.offered(), load("settings")), CHOOSE);
+  }
+});
+
+test("changing a password is no sign-in", async () => {
+  const tab = await signIns({ username: "you" });
+  await tab.next();
+  await tab.submit("new", { username: "me", kind: "change" }, "settings"); // a form that shows the name
+  assert.deepEqual(await tab.offered(), ["update", "i"]);
+  await tab.at("home", "dismiss-offer");
+  await tab.submit("new", change, "settings");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+});
+
+test("a filled login doesn't count if another name was sent", async () => {
+  for (const popup of [false, true]) {
+    const tab = await signIns({ username: "you" });
+    if (popup) await tab.bg.popup("fill-tab", { tabId: 1, url: "https://bank.com/login", itemID: "i" });
+    else await tab.fill("i");
+    await tab.submit("saved-secret", { username: "you" }); // both fields typed over
+    await tab.load("settings");
+    assert.equal(await tab.offered("settings"), undefined);
+    await tab.submit("new", change, "settings");
+    assert.deepEqual(await tab.offered(), CHOOSE, `popup: ${popup}`);
+  }
+});
+
+test("nor for a sign-in or sign-up after another website", async () => {
+  const name = async (kind, ...steps) => {
+    const tab = await signIns();
+    await tab.next("new@bank.com");
+    for (const step of steps) await step(tab);
+    await tab.load("password");
+    await tab.submit("typed", { username: "", kind }, "password");
+    return (await tab.at("home", "save-offer", {})).offer.username;
+  };
+  for (const kind of ["login", "signup"]) { // a reset link's page counts as a sign-up, too
+    assert.equal(await name(kind), "new@bank.com");
+    assert.equal(await name(kind, (tab) => tab.load("redirect")), "new@bank.com");
+    assert.equal(await name(kind, elsewhere), "");
+  }
+});
+
+test("a two-step sign-in names the login for a change-password page right after it", async () => {
+  for (const picks of [true, false]) {
+    const tab = await signIns({ username: "you" });
+    if (picks) await tab.pick("i");
+    await tab.next();
+    await tab.load("password");
+    // The first password is wrong: the page asks again, and still knows the name.
+    await tab.submit("wrong", hidden, "password");
+    await tab.load("password");
+    assert.deepEqual(await tab.at("password", "save-offer", { showsLoginForm: true }), {});
+    await tab.submit("saved-secret", hidden, "password");
+    await elsewhere(tab); // a redirect over another website, after the password
+    await tab.load("expired");
+    assert.equal(await tab.offered("expired"), undefined);
+    await tab.submit("new", change, "expired");
+    await tab.submit("newer", change, "expired"); // the site didn't accept the first
+    assert.deepEqual(await tab.offered(), ["update", "i"], `picked: ${picks}`);
+
+    // Then someone else, on a page that shows both fields.
+    await tab.load("login");
+    await tab.submit("saved-secret", { username: "you" });
+    await tab.load("settings");
+    assert.equal(await tab.offered("settings"), undefined);
+    await tab.submit("new", change, "settings");
+    assert.deepEqual(await tab.offered(), CHOOSE, `picked: ${picks}`);
+  }
+
+  // The offer for the sign-in is still there: the site has accepted it.
+  let tab = await signIns({ username: "you" });
+  await tab.next();
+  await tab.submit("typed", hidden);
+  assert.deepEqual(await tab.offered("login"), ["update", "i"]);
+  await tab.submit("new", change, "login");
+  assert.deepEqual(await tab.offered("login"), ["update", "i"]);
+
+  // Sent before anyone asked about the sign-in, on a page that doesn't show the name.
+  tab = await signIns();
+  await tab.fill();
+  await tab.submit("saved-secret", hidden);
+  await tab.load("expired");
+  await tab.submit("new", change, "expired");
+  assert.deepEqual(await tab.offered(), FILLED);
+});
+
+test("the name from step one expires, and goes with its tab", () => {
+  const { createFills, CAPTURE_TTL } = background({ answer: app() }).exports;
+  let now = 0;
+  const fills = createFills(() => now);
+  const url = "https://a.com/login";
+  fills.usernameSent(1, url, "me");
+  now = CAPTURE_TTL;
+  assert.equal(fills.username(1, url, "login"), "me");
+  assert.equal(fills.username(2, url, "login"), "");
+  now += 1;
+  assert.equal(fills.username(1, url, "login"), "");
+  fills.usernameSent(1, url, "me");
+  fills.drop(1);
+  assert.equal(fills.username(1, url, "login"), "");
+});
+
+test("a change-password form after a sign-in that failed, or may have", async () => {
+  // Without a new page: no telling whether the site accepted the password.
+  let tab = await signIns();
+  await tab.fill();
+  await tab.submit("saved-secret");
+  await tab.submit("new", change, "login");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+  // Filled on that form, there is no doubt.
+  await tab.at("home", "dismiss-offer");
+  await tab.fill();
+  await tab.submit("saved-secret");
+  await tab.fill();
+  await tab.submit("new", change, "login");
+  assert.deepEqual(await tab.offered(), FILLED);
+  // The sign-in form went away, and there was nothing to save: it was accepted.
+  tab = await signIns();
+  await tab.fill();
+  await tab.submit("saved-secret");
+  assert.equal(await tab.offered("login"), undefined);
+  await tab.submit("new", change, "login");
+  assert.deepEqual(await tab.offered(), FILLED);
+
+  // The same with a name from step one.
+  tab = await signIns({ username: "you" });
+  await tab.next();
+  await tab.submit("wrong", hidden);
+  await tab.submit("new", change, "login");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+  tab = await signIns({ username: "you" });
+  await tab.next();
+  await tab.submit("wrong", hidden);
+  await tab.load("login");
+  await tab.at("login", "save-offer", { showsLoginForm: true });
+  await tab.submit("new", change, "reset");
+  assert.deepEqual(await tab.offered(), CHOOSE);
 });
 
 test("a failed sign-in says nothing about who changes a password next", async () => {
