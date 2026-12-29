@@ -196,6 +196,52 @@ struct CLIResolverTests {
 
 @Suite("CLI tool")
 struct CLIToolTests {
+    /// PW-08: a script would carry on with an empty secret.
+    @Test func plainTextFailsIfAnyFieldIsEmpty() throws {
+        for words in [["--fields", "username,website"], ["--fields", "website,username"], ["website"], ["--fields", "website,website"]] {
+            let output = CLITool(version: "", agentSocketPath: "", send: Self.app, sshIdentities: { nil })
+                .run(["item", "get", "GitLab"] + words)
+            #expect(output.exitCode == 5 && output.stdout.isEmpty, "\(words)")
+            #expect(output.stderr.contains("“website”") && !output.stderr.contains("username"), "\(output.stderr)")
+        }
+        #expect(run("read", "op://GitLab/website").exitCode == 5)
+        #expect(run("item", "get", "GitLab", "--fields", "username,notes").stdout == "me\na note\n")
+    }
+
+    /// In JSON an empty value is there to see, so nothing changes.
+    @Test func jsonShowsEmptyFields() throws {
+        struct Item: Decodable { let fields: [CLIFieldValue] }
+        let output = run("item", "get", "GitLab", "--fields", "username,website", "--format", "json")
+        #expect(output.exitCode == 0)
+        #expect(try JSONDecoder().decode(Item.self, from: Data(output.stdout.utf8)).fields.map(\.value) == ["me", ""])
+        #expect(run("item", "get", "GitLab", "website", "--format", "json").exitCode == 5) // nothing at all, as before
+    }
+
+    /// The app decides before it asks for Touch ID. One from before the fix doesn't, so
+    /// the command looks too.
+    @Test func emptyFieldsAreRefusedByAppAndCommand() throws {
+        let text = CLIRequest.Selection.fields(["username", "website"], section: nil, attribute: nil)
+        #expect(code { _ = try CLIResolver.fields(text, of: Sample.details, category: .login, needsValues: true) } == .notFound)
+        #expect(try CLIResolver.fields(text, of: Sample.details, category: .login).map(\.value) == ["me", ""])
+        // The command never asks for nothing, but another program could.
+        for needsValues in [true, false] {
+            #expect(code { _ = try CLIResolver.fields(.fields([], section: nil, attribute: nil), of: Sample.details,
+                                                      category: .login, needsValues: needsValues) } == .notFound)
+        }
+
+        var asked: [CLIRequest] = []
+        func olderApp(_ request: CLIRequest) -> CLIResponse {
+            asked.append(request)
+            var older = request
+            older.needsValues = nil
+            return Self.app(older)
+        }
+        let output = run("item", "get", "GitLab", "--fields", "username,website", send: olderApp)
+        #expect(output.exitCode == 5 && output.stdout.isEmpty && !output.stderr.contains("me\n"))
+        #expect(run("item", "get", "GitLab", "--fields", "username,website", "--format=json", send: olderApp).exitCode == 0)
+        #expect(asked.map(\.needsValues) == [true, nil])
+    }
+
     /// Answers like the app does, with every request approved.
     private static func app(_ request: CLIRequest) -> CLIResponse {
         do {
@@ -205,7 +251,8 @@ struct CLIToolTests {
             case .get:
                 let item = try Sample.resolver.item(request.item ?? "", vault: request.vault)
                 return CLIResponse(item: Sample.resolver.summary(item), fields: try CLIResolver.fields(
-                    request.selection ?? .primary, of: Sample.details, category: item.overview.category, at: Sample.rfcTime))
+                    request.selection ?? .primary, of: Sample.details, category: item.overview.category, at: Sample.rfcTime,
+                    needsValues: request.needsValues ?? false))
             }
         } catch {
             return CLIResponse(failure: error)

@@ -29,17 +29,21 @@ public struct CLIRequest: Codable, Sendable, Equatable {
     public var item: String?
     /// `get`
     public var selection: Selection?
+    /// `get`: an empty field among those named is an error, because plain text would only
+    /// show an empty line. Older commands leave it out.
+    public var needsValues: Bool?
     // `list` filters
     public var category: String?
     public var tag: String?
     public var favorite: Bool?
 
-    public init(command: Command, vault: String? = nil, item: String? = nil, selection: Selection? = nil,
+    public init(command: Command, vault: String? = nil, item: String? = nil, selection: Selection? = nil, needsValues: Bool? = nil,
                 category: String? = nil, tag: String? = nil, favorite: Bool? = nil) {
         self.command = command
         self.vault = vault
         self.item = item
         self.selection = selection
+        self.needsValues = needsValues
         self.category = category
         self.tag = tag
         self.favorite = favorite

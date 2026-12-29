@@ -812,6 +812,8 @@ passwards help
 
 If two items have the same name, add `--vault`, or use the item's ID from `passwards item list`.
 
+If a field you name is empty, the command prints nothing and ends with exit code 5, even if you named others too. So a script never goes on with an empty password. With `--format json`, an empty field is shown as empty, as long as another one has a value.
+
 An address that starts with `op://` names one field: the vault, the item and the field. While the switch is on, you can copy it from a row's arrow menu with **Copy Secret Reference**.
 
 A one-time password field gives you the code of this moment. Add `?attribute=otp-secret` to the address to read the setup key. Add `?ssh-format=openssh` to read a private SSH key in OpenSSH format.

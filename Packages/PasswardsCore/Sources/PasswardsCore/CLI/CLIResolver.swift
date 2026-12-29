@@ -101,9 +101,11 @@ public struct CLIResolver: Sendable {
     // MARK: Fields
 
     /// Reads the fields `selection` asks for. One-time password fields give the
-    /// current code; only `otp-secret` gives the setup secret.
+    /// current code; only `otp-secret` gives the setup secret. Fails if all named fields
+    /// are empty, or with `needsValues` if any is.
     public static func fields(_ selection: CLIRequest.Selection, of details: ItemDetails,
-                              category: Category, at date: Date = Date()) throws(CLIFailure) -> [CLIFieldValue] {
+                              category: Category, at date: Date = Date(),
+                              needsValues: Bool = false) throws(CLIFailure) -> [CLIFieldValue] {
         let all = details.sections.flatMap { section in section.fields.map { Located(field: $0, section: section) } }
         switch selection {
         case .primary:
@@ -130,6 +132,7 @@ public struct CLIResolver: Sendable {
                 }
             }
             // A script would carry on with an empty secret, so say so instead.
+            if needsValues { try refuseEmpty(found) }
             guard found.contains(where: { !$0.value.isEmpty }) else {
                 throw CLIFailure(.notFound, "“\(names.joined(separator: "”, “"))” is empty.")
             }
@@ -142,6 +145,16 @@ public struct CLIResolver: Sendable {
             }
             return details.notes.isEmpty ? found : found + [notes(details)]
         }
+    }
+
+    static func refuseEmpty(_ fields: [CLIFieldValue]) throws(CLIFailure) {
+        var names: [String] = []
+        for field in fields where field.value.isEmpty {
+            let name = (field.label.isEmpty ? field.id : field.label).singleLine
+            if !names.contains(name) { names.append(name) }
+        }
+        guard !names.isEmpty else { return }
+        throw CLIFailure(.notFound, "“\(names.joined(separator: "”, “"))” \(names.count == 1 ? "is" : "are") empty.")
     }
 
     private struct Located {

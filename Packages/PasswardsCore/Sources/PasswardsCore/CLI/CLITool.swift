@@ -141,6 +141,8 @@ public struct CLITool {
     }
 
     private func get(_ request: CLIRequest, json: Bool) throws(CLIFailure) -> Output {
+        var request = request
+        if !json { request.needsValues = true }
         let response = try ask(request)
         guard let item = response.item, let fields = response.fields, !fields.isEmpty else {
             throw CLIFailure(.failed, "Passwards sent no answer.")
@@ -156,6 +158,8 @@ public struct CLITool {
             return try Self.json(Item(id: item.id, title: item.title, category: item.category, vault: item.vault,
                                       tags: item.tags, favorite: item.favorite, fields: fields))
         }
+        // The app has checked this, unless an older one is still running after an update.
+        try CLIResolver.refuseEmpty(fields)
         // Values go to stdout, ready to pipe; which item they came from to stderr.
         return Output(stdout: fields.map(\.value).joined(separator: "\n") + "\n",
                       stderr: "# \(fields.map(\.label).joined(separator: ", ").singleLine) of \(item.title.singleLine) (\(item.vault.name.singleLine))\n")
@@ -293,9 +297,11 @@ public struct CLITool {
         something else. A one-time password prints as the current code.
 
           --vault <name or ID>       Look in this vault only.
-          --fields <a,b,…>           Read these fields, one per line.
+          --fields <a,b,…>           Read these fields, one per line. If one of them is
+                                     empty, nothing is printed (exit code 5).
           --otp                      Read the current one-time password.
           --format json              Print JSON. Without --fields, the whole item.
+                                     Shows empty fields too, if another has a value.
 
         Examples
           passwards item get GitHub

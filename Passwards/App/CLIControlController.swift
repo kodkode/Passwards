@@ -84,7 +84,8 @@ final class CLIControlController: CLIControlBackend {
             guard let details = await store.item(id: found.id)?.details else {
                 throw CLIFailure(.failed, "Couldn’t open “\(item.title)”.")
             }
-            return try CLIResolver.fields(selection, of: details, category: found.overview.category)
+            return try CLIResolver.fields(selection, of: details, category: found.overview.category,
+                                          needsValues: request.needsValues ?? false)
         }
         // Once before asking, so the prompt names what will be read and a mistake
         // needs no Touch ID; once after, for the values as they are then.
