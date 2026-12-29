@@ -22,7 +22,8 @@ public struct AutoLockDeadlines: Sendable {
     private var last: Moment
     /// Up to `last`: how long the Mac hasn't been used, awake or asleep. Starts with the
     /// unlock, which counts as use: a fingerprint is no input, so `idle` goes on.
-    private var unused = Duration.zero
+    /// nil until the first check after the unlock.
+    private var unused: Duration?
 
     public init(isActive: Bool, at moment: Moment) {
         backgroundSince = isActive ? nil : moment.clock
@@ -34,9 +35,14 @@ public struct AutoLockDeadlines: Sendable {
     private func inactivity(at moment: Moment) -> (now: Duration, beforeWaking: Duration) {
         let awake = last.awake.duration(to: moment.awake)
         let asleep = last.clock.duration(to: moment.clock) - awake
-        guard moment.idle < awake else { return (unused + asleep + awake, .zero) }
-        // The two clocks never agree exactly.
-        return (moment.idle, asleep > .seconds(1) ? unused + asleep : .zero)
+        guard moment.idle < awake else { return ((unused ?? .zero) + asleep + awake, .zero) }
+        // The two clocks are read one after the other, so they never agree exactly.
+        guard asleep > .milliseconds(100) else { return (moment.idle, .zero) }
+        // Not every sleep is announced, and only the last use is known. So the time awake
+        // before it counts as unused: rather lock too early than too late. Whoever has just
+        // unlocked is at the Mac, though.
+        guard let unused else { return (moment.idle, asleep) }
+        return (moment.idle, unused + asleep + awake - moment.idle)
     }
 
     public mutating func resignedActive(at moment: Moment) { backgroundSince = moment.clock }
@@ -47,8 +53,9 @@ public struct AutoLockDeadlines: Sendable {
         return check(at: moment, settings)
     }
 
-    /// Also to be called right before the Mac sleeps, so that no use goes unnoticed between
-    /// the last check and the sleep, and no idle time gets lost.
+    /// Also to be called right before the Mac sleeps and after it wakes, so that little time
+    /// is left of which it isn't known whether the Mac was used. The same goes for the time
+    /// right after an unlock.
     public mutating func check(at moment: Moment, _ settings: LockSettings) -> LockReason? {
         let inactivity = inactivity(at: moment)
         (unused, last) = (inactivity.now, moment)

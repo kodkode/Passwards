@@ -40,6 +40,9 @@ final class QuickAccessController {
     }
 
     func show() {
+        // Its panel doesn't activate the app, and right after the Mac wakes, nothing else
+        // may have checked yet.
+        appState.autoLock.check()
         let front = NSWorkspace.shared.frontmostApplication
         model.prepare(frontApp: front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front?.localizedName)
         let panel = panel ?? makePanel()

@@ -45,9 +45,8 @@ final class AutoLockMonitor: AutoLockService {
 
     func start() {
         stop()
-        let now = now
         deadlines = AutoLockDeadlines(isActive: NSApp.isActive, at: now)
-        scheduleCheck(after: now)
+        schedule(in: .seconds(1)) // from then on, time that may be unused counts
 
         let resignObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
@@ -112,9 +111,8 @@ final class AutoLockMonitor: AutoLockService {
         observers = []
     }
 
-    private func scheduleCheck(after moment: AutoLockDeadlines.Moment) {
+    private func schedule(in next: Duration) {
         timer?.invalidate()
-        guard let next = deadlines?.nextCheck(after: moment, LockSettings()) else { return }
         let timer = Timer(timeInterval: next / .seconds(1), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.check() }
         }
@@ -122,10 +120,11 @@ final class AutoLockMonitor: AutoLockService {
         self.timer = timer
     }
 
-    private func check() {
+    func check() {
         let now = now
         if let reason = deadlines?.check(at: now, LockSettings()) { lock(reason) }
-        scheduleCheck(after: now) // does nothing if that locked
+        // nil if that locked.
+        if let next = deadlines?.nextCheck(after: now, LockSettings()) { schedule(in: next) }
     }
 
     private func lock(_ reason: LockReason) {
