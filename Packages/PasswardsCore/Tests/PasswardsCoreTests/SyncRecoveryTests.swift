@@ -266,16 +266,24 @@ struct SyncRecoveryTests {
         #expect(try await env.tombstones().isEmpty)
     }
 
-    @Test("A purge is sent only after a fetch; what the user deleted at once")
-    func purgeWaitsForFetch() async throws {
+    @Test("A deletion, also a purge, is sent only after a complete fetch that began later, and soon after it")
+    func deletionsWaitForFetch() async throws {
         let (env, item, file) = try await oldTrash()
-        let other = try await env.itemWithFile()
+        let other = try await env.itemWithFile(), late = try await env.itemWithFile(), engine = env.engine
         try await env.items.purgeTrash()
         try await env.items.deletePermanently(itemID: other.item.id)
-        let user: Set = ["item-\(other.item.id)", "attach-\(other.fileID)"]
-        let send = { fetched in Set(try await env.database.writer.read { try SyncEngine.deletionsToSend($0, hasFetched: fetched) }) }
-        #expect(try await send(false) == user)
-        #expect(try await send(true) == user.union(["item-\(item.id)", "attach-\(file)"]))
+        #expect(try await engine.deletionsToSend().isEmpty)
+
+        let before = try await engine.deletionsToCheck()
+        #expect(before == ["item-\(item.id)", "attach-\(file)", "item-\(other.item.id)", "attach-\(other.fileID)"])
+        try await env.items.deletePermanently(itemID: late.item.id) // while the fetch is running
+        await engine.noteChecked(before)
+        #expect(try await Set(engine.deletionsToSend()) == before)
+        #expect(try await engine.deletionsToCheck().isSuperset(of: ["item-\(late.item.id)"]))
+
+        await engine.age(by: SyncEngine.checkLifetime) // offline since then
+        #expect(try await engine.deletionsToSend().isEmpty)
+        #expect(try await engine.deletionsToCheck().isSuperset(of: before))
     }
 
     @Test("An iCloud account without this vault gets all of it, although it was uploaded before")
@@ -339,5 +347,12 @@ struct SyncRecoveryTests {
         #expect(after.encMasterKey == Data([9]))
         #expect(after.recoveryEnabled && after.recoveryBlob == Data([1]))
         #expect(await env.engine.accountNeedsPush())
+    }
+}
+
+extension SyncEngine {
+    /// As if the last check were this much older.
+    func age(by duration: Duration) {
+        if let checked = checkedDeletions { checkedDeletions = (checked.names, checked.at - duration) }
     }
 }

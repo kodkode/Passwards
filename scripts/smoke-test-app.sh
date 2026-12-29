@@ -90,6 +90,9 @@ see "right password unlocks" "Button Sample Login"
 start -testUnlock YES -appTheme light
 see "vault survives a restart, light theme" "Button Sample Login"; see "edit survives a restart" "changed.user"
 
+# Deleted here, changed on another device
+start -testUnlock YES -testCameBack 1; see "says that an item came back" "Item came back"; d press "View"; see "shows which one" "Button Edit"
+
 # A quick Touch ID on the lock screen must not leave the item commands switched off
 start -testUnlock YES -testTouchID YES; see "Touch ID turned on" "Button Sample Login"
 start -testBiometrics success; see "Touch ID unlocks" "Button Sample Login"

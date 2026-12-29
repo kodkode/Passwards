@@ -41,6 +41,7 @@ struct IOSHomeTab: View {
         TabScaffold(title: accountGreeting(vault.core), subtitle: "Let's keep things secure",
                     onSettings: { present(.settings) }, onAdd: { present(.add) }) {
             if vault.unreadableCount > 0 { unreadableCard }
+            if vault.returnedCount > 0 { returnedCard }
             if offersFaceID { nudgeCard }
             promoCard
             favoritesSection
@@ -50,13 +51,27 @@ struct IOSHomeTab: View {
     }
 
     private var unreadableCard: some View {
+        noticeCard(
+            vault.unreadableCount == 1 ? "1 item couldn’t be read" : "\(vault.unreadableCount) items couldn’t be read",
+            "Everything else is fine, and nothing was deleted. An update to Passwards or a backup may help.",
+            symbol: "exclamationmark.triangle.fill", color: Theme.warn)
+    }
+
+    private var returnedCard: some View {
+        noticeCard(
+            vault.returnedCount == 1 ? "1 item came back" : "\(vault.returnedCount) items came back",
+            "\(vault.returnedCount == 1 ? "It was" : "They were") deleted, but another device had changes this iPhone hadn’t received yet. You can delete \(vault.returnedCount == 1 ? "it" : "them") again.",
+            symbol: "arrow.uturn.backward", color: Theme.accent)
+    }
+
+    private func noticeCard(_ title: String, _ text: String, symbol: String, color: Color) -> some View {
         Card {
             HStack(spacing: 12) {
-                GlossyIcon(symbol: "exclamationmark.triangle.fill", color: Theme.warn, size: 40)
+                GlossyIcon(symbol: symbol, color: color, size: 40)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(vault.unreadableCount == 1 ? "1 item couldn’t be read" : "\(vault.unreadableCount) items couldn’t be read")
+                    Text(title)
                         .font(Theme.text(15, .bold)).foregroundStyle(Theme.primaryLabel)
-                    Text("Everything else is fine, and nothing was deleted. An update to Passwards or a backup may help.")
+                    Text(text)
                         .font(Theme.text(13.5)).foregroundStyle(Theme.label)
                         .fixedSize(horizontal: false, vertical: true)
                 }

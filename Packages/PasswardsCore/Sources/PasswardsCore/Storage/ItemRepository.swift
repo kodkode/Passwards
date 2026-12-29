@@ -480,6 +480,21 @@ public struct ItemRepository: Sendable {
         try await database.purgeTrash(olderThanDays: days)
     }
 
+    /// The items that were deleted here, themselves or with their vault, and are back
+    /// because another device had changed or added them. Each is returned once: to tell
+    /// the user, for whom the vault may have been locked until now.
+    public func takeReturnedItems() async throws -> Set<String> { try await database.takeReturnedItems() }
+
+    #if DEBUG
+    /// For the test app, which has no iCloud.
+    public func pretendReturned(_ itemIDs: [String]) async throws {
+        guard TestMode.isOn else { return }
+        try await database.writer.write { db in
+            for id in itemIDs { try AppDatabase.noteReturned(db, itemID: id) }
+        }
+    }
+    #endif
+
     // MARK: History
 
     public struct DecryptedVersion: Sendable, Identifiable {

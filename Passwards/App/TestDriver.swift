@@ -20,6 +20,8 @@ import PasswardsOrchestration
 ///   replacing it works, or fails.
 /// - `-testStartList YES`: keeps the Getting Started card after `-testSeed`.
 /// - `-testMenuBar YES`: shows the menu bar icon.
+/// - `-testCameBack <number>`: so many items came back after being deleted, because another
+///   device had changed them. With `-testSeed` or `-testUnlock`.
 enum TestDriver {
     static let email = "tester@example.com"
     /// Made up, and only ever used by the test app's throwaway vault.
@@ -56,6 +58,10 @@ enum TestDriver {
                 try await appState.unlock(password: password)
             }
             guard appState.phase == .unlocked else { return }
+            if case let number = UserDefaults.standard.integer(forKey: "testCameBack"), number > 0, let items = appState.itemRepository {
+                try await items.pretendReturned(items.allSummaries().prefix(number).map(\.id))
+                await appState.ensureVaultStore().load()
+            }
             if let cloud, cloud.hasPrefix("conflict") { appState.sync.pretendConflict(offline: cloud == "conflictOffline") }
             if flag("testTouchID") { try await appState.core.enableTouchID() }
             if flag("testPasswordDue") { UserDefaults.standard.set(Date.distantPast, forKey: SettingsKeys.lastPasswordUnlock) }

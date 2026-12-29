@@ -302,6 +302,22 @@ extension VaultStore {
         ])
     }
 
+    /// What was deleted here can come back with a sync, see `StaleDeletionTests`. Said
+    /// once, and only while someone can see it.
+    func tellAboutReturnedItems() async {
+        guard appState.phase == .unlocked, NSApp.isActive, let ids = try? await items?.takeReturnedItems() else { return }
+        let back = ids.compactMap(summary)
+        guard let first = back.first else { return }
+        showToast("\(Self.count(back.count)) came back: changed on another device", actions: [
+            .init(title: "View") { [weak self] in
+                guard let self else { return }
+                if back.count == 1 { return showMoved([first.id], to: first.vaultID) }
+                AppWindows.shared.showMain()
+                show(back.allSatisfy { $0.vaultID == first.vaultID } ? .vault(first.vaultID) : .allItems)
+            },
+        ])
+    }
+
     /// One item opens in its new vault, several get a list of their own.
     private func showMoved(_ ids: [String], to vaultID: String) {
         AppWindows.shared.showMain()

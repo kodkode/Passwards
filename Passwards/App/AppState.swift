@@ -201,7 +201,10 @@ final class AppState {
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.core.promptBiometricIfAppropriate() }
+            Task { @MainActor [weak self] in
+                self?.core.promptBiometricIfAppropriate()
+                await self?.vaultStore?.tellAboutReturnedItems()
+            }
         }
         // Cover the launch case directly, in case the first activation fired
         // before this observer was registered.

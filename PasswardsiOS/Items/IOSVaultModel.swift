@@ -17,6 +17,9 @@ final class IOSVaultModel {
     private(set) var summaries: [ItemSummary] = []
     /// Items left out of `summaries` because their stored data is damaged.
     private(set) var unreadableCount = 0
+    /// Items that were deleted here and came back, until the vault is locked: another
+    /// device had changed them.
+    private(set) var returnedCount = 0
 
     /// Resolved website icons, keyed by host. A tracked `@Observable` property on the
     /// same object the tabs already observe — mutating it invalidates exactly the rows
@@ -77,6 +80,7 @@ final class IOSVaultModel {
             ])
         ], notes: "Personal account.")
         seededItems["1"] = gh
+        returnedCount = UserDefaults.standard.integer(forKey: "testCameBack")
         Task { resolveFavicons() }   // preview: defer past construction (real app kicks from load()/.task)
     }
 
@@ -99,6 +103,8 @@ final class IOSVaultModel {
             vaults = loadedVaults
             summaries = loaded?.values ?? []
             unreadableCount = loaded?.unreadable.count ?? 0
+            let returned = try await items?.takeReturnedItems().count ?? 0
+            if core.phase == .unlocked { returnedCount += returned }
         } catch {
             // A lock/unlock race: keep prior state.
             Logger(subsystem: "com.michael.passwards", category: "ios-vault")
@@ -116,6 +122,7 @@ final class IOSVaultModel {
         vaults = []
         summaries = []
         unreadableCount = 0
+        returnedCount = 0
         favicons = [:]
         faviconTasks = []
         faviconAttempted = []
