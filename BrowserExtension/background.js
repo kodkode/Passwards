@@ -378,20 +378,38 @@ function createFills(now = Date.now) {
     // To be asked before waiting for something: another number later means that the page
     // it was for is gone.
     page(tabId) { return pages.get(tabId) ?? 0; },
-    // `onlyUsername`: step one of a sign-in, so it goes on with the next page.
+    // `onlyUsername`: step one of a sign-in, so it goes on with the next page. Returns a
+    // function that undoes it.
     add(tabId, url, itemID, onlyUsername = false, page = this.page(tabId)) {
-      if (page === this.page(tabId)) byTab.set(tabId, { url, itemID, onlyUsername, at: now() });
+      if (page !== this.page(tabId)) return () => {};
+      const before = byTab.get(tabId), fill = { url, itemID, onlyUsername, at: now() };
+      byTab.set(tabId, fill);
+      return () => {
+        if (byTab.get(tabId) !== fill) return;
+        if (before && page === this.page(tabId)) byTab.set(tabId, before);
+        else byTab.delete(tabId);
+      };
     },
     get(tabId, url) {
       const fill = byTab.get(tabId);
       if (fill && now() - fill.at > CAPTURE_TTL) { byTab.delete(tabId); return undefined; }
       return fill && sameOrigin(fill.url, url) ? fill.itemID : undefined;
     },
-    // The filled fields are gone, unless they were sent.
-    pageLoaded(tabId) {
+    // Step one is sent. Once more from another page, or with another name, is another
+    // sign-in, typed by hand.
+    usernameSent(tabId, username) {
+      const fill = byTab.get(tabId);
+      if (!fill?.onlyUsername || fill.signedIn) return;
+      const sent = { username, page: this.page(tabId) };
+      if (fill.sent && (fill.sent.username !== sent.username || fill.sent.page !== sent.page)) byTab.delete(tabId);
+      else fill.sent = sent;
+    },
+    // The filled fields are gone, unless they were sent. After step one, another website
+    // means that the user has given up.
+    pageLoaded(tabId, url) {
       pages.set(tabId, this.page(tabId) + 1);
       const fill = byTab.get(tabId);
-      if (fill && !fill.onlyUsername && !fill.signedIn) byTab.delete(tabId);
+      if (fill && !fill.signedIn && !(fill.sent && sameOrigin(fill.url, url))) byTab.delete(tabId);
     },
     // Which login a captured password belongs to, if that is known.
     take(tabId, url, kind) {
@@ -541,8 +559,15 @@ const PAGE_COMMANDS = {
 
   // Its name was filled in step one of a sign-in: step two lists it first.
   async "picked-login"({ itemID }, { url, sender }) {
-    const { matches = [] } = await rpc("credentials.query", { url }, PASSIVE);
-    if (matches.some((match) => match.itemID === itemID)) fills.add(sender.tab.id, url, itemID, true);
+    // At once: step one may be sent before the app has answered.
+    const undo = fills.add(sender.tab.id, url, itemID, true);
+    let isKnown = false;
+    try {
+      const { matches = [] } = await rpc("credentials.query", { url }, PASSIVE);
+      isKnown = matches.some((match) => match.itemID === itemID);
+    } finally {
+      if (!isKnown) undo();
+    }
     return {};
   },
 
@@ -576,7 +601,7 @@ const PAGE_COMMANDS = {
   // The page we opened is in front; a background tab didn't ask.
   // Every page sends this first.
   async "pending-fill"(message, { url, sender }) {
-    fills.pageLoaded(sender.tab.id);
+    fills.pageLoaded(sender.tab.id, url);
     if (!sender.tab.active) return {};
     // Don't trigger pairing UI from a page load; only ask when paired.
     if (!(await getStoredPairing())) return {};
@@ -584,10 +609,11 @@ const PAGE_COMMANDS = {
   },
 
   // Back from the browser's memory, as it was left; it doesn't start again.
-  async "page-shown"(message, { sender }) { fills.pageLoaded(sender.tab.id); return {}; },
+  async "page-shown"(message, { url, sender }) { fills.pageLoaded(sender.tab.id, url); return {}; },
 
   async "remember-username"(message, { url, sender }) {
     usernames.set(sender.tab.id, { username: message.username, origin: url, at: Date.now() });
+    fills.usernameSent(sender.tab.id, message.username);
     return {};
   },
 

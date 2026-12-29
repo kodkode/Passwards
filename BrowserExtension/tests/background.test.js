@@ -205,9 +205,9 @@ test("of two logins with the same username, the one filled on this site gets the
 // save dialog of the last one starts with.
 async function signIns() {
   const twin = { ...login, itemID: "j" };
-  let approval; // of a fill, if the user takes a while
+  let approval, list; // of a fill, if the user takes a while; the list of logins, if it does
   const bg = background({ answer: app({
-    "credentials.query": () => ({ matches: [login, twin] }),
+    "credentials.query": async () => { await list; return { matches: [login, twin] }; },
     "credentials.fill": async () => { await approval; return { username: "me", password: "saved-secret" }; },
     "login.check": ({ password }) => ({ matches: [], candidates: [login, twin], vaults: [], unchanged: password === "saved-secret" }),
   }) });
@@ -215,6 +215,9 @@ async function signIns() {
   return {
     bg, at,
     load: (path) => at(path, "pending-fill"), // what every page sends first
+    pick: (itemID = "j") => at("login", "picked-login", { itemID }),
+    next: (username = "me", path = "login") => at(path, "remember-username", { username }), // step one sent
+    listWaits() { let answer; list = new Promise((resolve) => { answer = resolve; }); return answer; },
     waits() { let approve; approval = new Promise((resolve) => { approve = resolve; }); return approve; },
     fill: () => at("login", "fill-item", { itemID: "j" }),
     submit: (password, extra = {}, path = "login") => at(path, "capture", { captured: { ...captured, password, ...extra } }),
@@ -279,6 +282,68 @@ test("a filled login is forgotten with the page it was filled on", async () => {
   await tab.bg.popup("fill-tab", { tabId: 1, url: "https://bank.com/login", itemID: "j" });
   await tab.submit("typed");
   assert.deepEqual(await tab.offered(), CHOOSE);
+});
+
+test("a name picked for step one is forgotten when that sign-in is abandoned (PW-06C)", async () => {
+  const after = async (...steps) => {
+    const tab = await signIns();
+    await tab.pick();
+    for (const step of steps) await step(tab);
+    await tab.submit("typed");
+    return tab.offered();
+  };
+  const next = (username, path) => (tab) => tab.next(username, path);
+  const load = (path) => (tab) => tab.load(path);
+  const elsewhere = (tab) => tab.bg.page("https://unrelated.com/", "pending-fill");
+
+  assert.deepEqual(await after(elsewhere, load("login")), CHOOSE);
+  assert.deepEqual(await after(load("about"), load("login")), CHOOSE); // the same site
+  assert.deepEqual(await after(load("login")), CHOOSE); // reloaded
+  assert.deepEqual(await after(next(), elsewhere, load("login")), CHOOSE); // left at step two
+  // Step one again, by hand.
+  assert.deepEqual(await after(next(), load("password"), load("login"), next(), load("password")), CHOOSE);
+  assert.deepEqual(await after(next(), next("ME")), CHOOSE); // corrected on the same page
+});
+
+test("step two still belongs to the name picked in step one", async () => {
+  const after = async (...steps) => {
+    const tab = await signIns();
+    const answer = tab.listWaits(), picked = tab.pick();
+    for (const step of steps) if (step === "answer") { answer(); await picked; } else await step(tab);
+    answer(); await picked;
+    await tab.submit("typed", { username: "" }, "password");
+    return tab.offered();
+  };
+  const next = (tab) => tab.next(), load = (path) => (tab) => tab.load(path);
+  assert.deepEqual(await after("answer", next, load("password")), FILLED);
+  assert.deepEqual(await after("answer", next, next, load("wait"), load("password")), FILLED); // double click, redirect
+  assert.deepEqual(await after("answer", next), FILLED); // both steps on one page
+  // The app was slower than the page.
+  assert.deepEqual(await after(next, load("password"), "answer"), FILLED);
+  assert.deepEqual(await after(load("password"), "answer"), ["new", null]); // step one wasn't sent
+});
+
+test("only a login of this site can be picked", async () => {
+  const tab = await signIns();
+  await tab.pick();
+  await tab.pick("another site's");
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), FILLED); // the one before
+  await tab.at("home", "dismiss-offer");
+  const answer = tab.listWaits(), picked = tab.pick("another site's");
+  await tab.load("login");
+  answer(); await picked;
+  await tab.submit("typed");
+  assert.deepEqual(await tab.offered(), CHOOSE);
+
+  const late = await signIns();
+  await late.pick();
+  const answerLate = late.listWaits(), pickedLate = late.pick("another site's");
+  await late.next();
+  await late.load("password");
+  answerLate(); await pickedLate;
+  await late.submit("typed", {}, "password");
+  assert.deepEqual(await late.offered(), CHOOSE); // nor the one before, on this page
 });
 
 test("a fill approved after its page is gone is thrown away (PW-06B)", async () => {
