@@ -242,6 +242,65 @@ struct CLIToolTests {
         #expect(asked.map(\.needsValues) == [true, nil])
     }
 
+    /// What the command prints if `pending` happens to the item while the user is being asked.
+    @MainActor
+    private func get(_ words: [String], first: (inout VaultItem) -> Void = { _ in },
+                     pending: (inout VaultItem) -> Void) async -> (output: CLITool.Output, asked: Int) {
+        var request: CLIRequest?
+        _ = CLITool(version: "", agentSocketPath: "", send: { request = $0; return nil }, sshIdentities: { nil }).run(words)
+        let summary = Sample.items[2]
+        var item: VaultItem? = VaultItem(id: summary.id, vaultID: summary.vaultID, overview: summary.overview, details: Sample.details)
+        first(&item!)
+        var asked = 0, response: CLIResponse
+        do {
+            response = try await Sample.resolver.get(request!, app: "Terminal", read: { $0 == summary.id ? item : nil }) { _, _ in
+                asked += 1
+                await Task.yield()
+                pending(&item!)
+            }
+        } catch {
+            response = CLIResponse(failure: error as? CLIFailure ?? CLIFailure(.failed, ""))
+        }
+        return (CLITool(version: "", agentSocketPath: "", send: { _ in response }, sshIdentities: { nil }).run(words), asked)
+    }
+
+    private static let gets = [[], ["--fields", "username,notes"], ["--otp"]].flatMap { words in
+        [[], ["--format", "json"]].map { ["item", "get", "GitLab"] + words + $0 }
+    } + [["read", "op://GitLab/Admin/PIN"], ["item", "get", "GitLab", "--vault", "Personal"]]
+
+    @Test("Nothing is printed of an item that is no longer offered (PW-08A)", arguments: gets)
+    @MainActor func noLongerOffered(words: [String]) async {
+        let changes: [@MainActor (inout VaultItem) -> Void] = [
+            { $0.overview.isArchived = true }, { $0.trashedAt = .now }, { $0.vaultID = "V-2" },
+        ]
+        for change in changes {
+            for (output, asked) in [await get(words, pending: change), await get(words, first: change, pending: { _ in })] {
+                #expect(output.exitCode == 5 && output.stdout.isEmpty && asked <= 1, "\(words)")
+                for secret in ["hunter2", "admin-secret", "1234", "9876"] { #expect(!output.stderr.contains(secret)) }
+            }
+            // Known before asking: then there is no prompt either.
+            #expect(await get(words, first: change, pending: { _ in }).asked == 0)
+        }
+    }
+
+    @Test("Other changes while the user is being asked count, but don't stop it")
+    @MainActor func changedWhilePending() async {
+        #expect(await get(["item", "get", "GitLab"], pending: { _ in }).output.stdout == "hunter2\n")
+        let renamed = await get(["item", "get", "GitLab"]) {
+            $0.overview.title = "Renamed"
+            $0.overview.isFavorite = true
+            $0.details.sections[0].fields[1].value = "newer"
+        }
+        #expect(renamed.output.stdout == "newer\n" && renamed.output.exitCode == 0 && renamed.asked == 1)
+        let emptied = await get(["item", "get", "GitLab"]) { $0.details.sections[0].fields[1].value = "" }
+        #expect(emptied.output.stdout.isEmpty && emptied.output.exitCode == 5)
+        // In a login "password" also finds the field by its purpose, in a card it doesn't.
+        let converted = await get(["item", "get", "GitLab", "--fields", "password"], first: {
+            $0.details.sections = [ItemSection(fields: [ItemField(label: "number", kind: .concealed, value: "4111", purpose: .password)])]
+        }, pending: { $0.overview.category = .creditCard })
+        #expect(converted.output.stdout.isEmpty && converted.output.exitCode == 5 && converted.asked == 1)
+    }
+
     /// Answers like the app does, with every request approved.
     private static func app(_ request: CLIRequest) -> CLIResponse {
         do {

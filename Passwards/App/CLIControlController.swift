@@ -75,35 +75,24 @@ final class CLIControlController: CLIControlBackend {
     }
 
     private func get(_ request: CLIRequest, app: RequestingApp, peer: SocketPeer, store: VaultStore, resolver: CLIResolver) async throws -> CLIResponse {
-        guard let name = request.item, !name.isEmpty else { throw CLIFailure(.usage, "Name an item.") }
-        let found = try resolver.item(name, vault: request.vault)
-        let item = resolver.summary(found)
-        let selection = request.selection ?? .primary
-
-        func read() async throws -> [CLIFieldValue] {
-            guard let details = await store.item(id: found.id)?.details else {
-                throw CLIFailure(.failed, "Couldn’t open “\(item.title)”.")
-            }
-            return try CLIResolver.fields(selection, of: details, category: found.overview.category,
-                                          needsValues: request.needsValues ?? false)
-        }
-        // Once before asking, so the prompt names what will be read and a mistake
-        // needs no Touch ID; once after, for the values as they are then.
-        let reason = CLIResolver.promptReason(app: app.name, selection: selection, fields: try await read(), item: item)
         let session = appState.core.lockCount
-        let prompt = LAContext()
-        let watcher = peer.onHangUp { prompt.invalidate() }
-        let approved = await LocalAuthorization.request(reason: reason, context: prompt)
-        watcher.cancel()
-        guard appState.phase == .unlocked, appState.core.lockCount == session else { throw CLIFailure.locked }
-        guard approved, peer.isConnected() else {
-            record(app, "item get", item.title, .denied)
-            throw CLIFailure(.denied, "Not approved.")
+        func checkSession() throws {
+            guard appState.phase == .unlocked, appState.core.lockCount == session else { throw CLIFailure.locked }
         }
-        let fields = try await read()
-        guard appState.phase == .unlocked, appState.core.lockCount == session else { throw CLIFailure.locked }
-        record(app, "item get", item.title, .approved)
-        return CLIResponse(item: item, fields: fields)
+        let response = try await resolver.get(request, app: app.name, read: { await store.item(id: $0) }) { item, reason in
+            let prompt = LAContext()
+            let watcher = peer.onHangUp { prompt.invalidate() }
+            let approved = await LocalAuthorization.request(reason: reason, context: prompt)
+            watcher.cancel()
+            try checkSession()
+            guard approved, peer.isConnected() else {
+                record(app, "item get", item.title, .denied)
+                throw CLIFailure(.denied, "Not approved.")
+            }
+        }
+        try checkSession()
+        record(app, "item get", response.item?.title, .approved)
+        return response
     }
 
     private func record(_ app: RequestingApp, _ command: String, _ subject: String?, _ outcome: DeveloperActivity.Outcome) {

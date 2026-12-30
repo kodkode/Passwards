@@ -11,8 +11,12 @@ public struct CLIResolver: Sendable {
     public init(vaults: [Vault], items: [ItemSummary]) {
         self.vaults = vaults
         self.items = items
-            .filter { $0.trashedAt == nil && !$0.overview.isArchived }
+            .filter { Self.isOffered($0.overview, trashedAt: $0.trashedAt) }
             .sorted { $0.overview.title.localizedStandardCompare($1.overview.title) == .orderedAscending }
+    }
+
+    private static func isOffered(_ overview: ItemOverview, trashedAt: Date?) -> Bool {
+        trashedAt == nil && !overview.isArchived
     }
 
     // MARK: Lists
@@ -96,6 +100,32 @@ public struct CLIResolver: Sendable {
             throw CLIFailure(.ambiguous, "More than one item is titled “\(name)”\(place). Name the vault or use an ID:\n" + list.joined(separator: "\n"))
         }
         return match
+    }
+
+    /// Answers `get`. `approve` is given the words for the prompt, and throws unless the
+    /// user agrees. Read once before asking, so the prompt names what will be read and a
+    /// mistake needs no Touch ID; once after, for the values as they are then.
+    @MainActor
+    public func get(_ request: CLIRequest, app: String, read: @MainActor (String) async -> VaultItem?,
+                    approve: @MainActor (CLIItemSummary, String) async throws -> Void) async throws -> CLIResponse {
+        guard let name = request.item, !name.isEmpty else { throw CLIFailure(.usage, "Name an item.") }
+        let found = try item(name, vault: request.vault)
+        let shown = summary(found)
+        let selection = request.selection ?? .primary
+
+        func fields() async throws -> [CLIFieldValue] {
+            guard let item = await read(found.id) else {
+                throw CLIFailure(.failed, "Couldn’t open “\(shown.title)”.")
+            }
+            // It may have changed since the list was made, above all while the user was being asked.
+            guard Self.isOffered(item.overview, trashedAt: item.trashedAt), item.vaultID == found.vaultID else {
+                throw CLIFailure(.notFound, "“\(shown.title)” was just archived, deleted or moved.")
+            }
+            return try Self.fields(selection, of: item.details, category: item.overview.category,
+                                   needsValues: request.needsValues ?? false)
+        }
+        try await approve(shown, Self.promptReason(app: app, selection: selection, fields: try await fields(), item: shown))
+        return CLIResponse(item: shown, fields: try await fields())
     }
 
     // MARK: Fields
