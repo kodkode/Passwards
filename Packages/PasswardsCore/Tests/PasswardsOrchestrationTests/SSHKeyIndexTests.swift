@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import PasswardsCore
@@ -15,13 +16,16 @@ struct SSHKeyIndexTests {
         var session: Int? = 1
         /// Runs while an item is being read.
         var meanwhile: () -> Void = {}
-        private(set) lazy var index = SSHKeyIndex(session: { [unowned self] in session }, read: { [unowned self] id in
+        private(set) lazy var index = SSHKeyIndex(session: { [unowned self] in session },
+                                                  read: { [unowned self] id in await item(id) })
+
+        private func item(_ id: String) async -> VaultItem? {
             guard session != nil else { return nil }
             read.append(id)
             let item = items.first { $0.id == id }
             meanwhile()
             return item
-        })
+        }
 
         var summaries: [ItemSummary] {
             items.map { ItemSummary(id: $0.id, vaultID: $0.vaultID, overview: $0.overview, createdAt: $0.createdAt,
@@ -200,6 +204,103 @@ struct SSHKeyIndexTests {
         #expect(await vault.index.item(with: new.publicKeyBlob, in: old)?.item.id == "A")
         #expect(await vault.search(new) == Search(found: "A", read: []))
         #expect(await vault.index.item(with: a.publicKeyBlob, in: vault.summaries) == nil)
+    }
+
+    // MARK: Signing
+
+    private let data = Data("challenge".utf8)
+
+    private func isValid(_ signature: Data?, by key: SSHKey) throws -> Bool {
+        guard let signature else { return false }
+        var reader = SSHWireReader(signature), blob = SSHWireReader(key.publicKeyBlob)
+        _ = try (reader.readString(), blob.readString())
+        return try Curve25519.Signing.PublicKey(rawRepresentation: blob.readString())
+            .isValidSignature(reader.readString(), for: data)
+    }
+
+    /// Asks for a signature with `b`. `pending` runs while the approval is open.
+    private func sign(_ vault: Vault, answer: DeveloperActivity.Outcome = .approved,
+                      pending: @MainActor () -> Void = {}) async -> SSHKeyIndex.Signing? {
+        await vault.index.sign(data, flags: 0, with: b.publicKeyBlob, in: vault.summaries) { item, key in
+            #expect(item.id == "B" && key.fingerprint == b.fingerprintSHA256)
+            vault.read = []
+            await Task.yield()
+            pending()
+            return answer
+        }
+    }
+
+    @Test("Signs after an approval, and reads no private key before it")
+    func signs() async throws {
+        let vault = try vault()
+        _ = await vault.index.keys(in: vault.summaries)
+        for answer in [DeveloperActivity.Outcome.approved, .remembered] {
+            let signing = await sign(vault, answer: answer) { #expect(vault.read.isEmpty) }
+            #expect(signing?.item.id == "B" && signing?.outcome == answer)
+            #expect(try isValid(signing?.signature, by: b))
+            #expect(Set(vault.read) == ["B"])
+        }
+        // Changes that have nothing to do with the key.
+        func rename() {
+            vault.change("B") { $0.overview.title += "!"; $0.overview.isFavorite = true; $0.details.notes = "x" }
+        }
+        let moments: [@MainActor () -> Void] = [rename, { vault.meanwhile = { vault.meanwhile = {}; rename() } }]
+        for pending in moments {
+            let signing = await sign(vault, pending: pending)
+            #expect(try signing?.outcome == .approved && isValid(signing?.signature, by: b))
+        }
+
+        let denied = await sign(vault, answer: .denied)
+        #expect(denied?.outcome == .denied && denied?.signature == nil && vault.read.isEmpty)
+        let unknown = try SSHKey.generate(.ed25519).publicKeyBlob
+        #expect(await vault.index.sign(data, flags: 0, with: unknown, in: vault.summaries) { _, _ in
+            Issue.record("asked for an unknown key")
+            return .approved
+        } == nil)
+    }
+
+    /// What can happen to the item while the user is being asked.
+    enum Change: CaseIterable { case archived, deleted, gone, otherKind, otherKey, noKey }
+
+    private func apply(_ change: Change, to vault: Vault, newKey: String) {
+        switch change {
+        case .archived: vault.change("B") { $0.overview.isArchived = true }
+        case .deleted: vault.change("B") { $0.trashedAt = .now }
+        case .gone: vault.items.removeAll { $0.id == "B" }
+        case .otherKind: vault.change("B") { $0.overview.category = .secureNote }
+        case .otherKey: vault.change("B") { $0.details = Vault.details(newKey) }
+        case .noKey: vault.change("B") { $0.details = Vault.details("") }
+        }
+    }
+
+    @Test("No signature if the item is no longer offered when the approval comes (PW-09A)",
+          arguments: Change.allCases, [DeveloperActivity.Outcome.approved, .remembered])
+    func changedWhilePending(change: Change, answer: DeveloperActivity.Outcome) async throws {
+        let vault = try vault(), newKey = try SSHKey.generate(.ed25519).openSSHPrivateKey()
+        let signing = await sign(vault, answer: answer) { apply(change, to: vault, newKey: newKey) }
+        #expect(signing?.signature == nil && signing?.outcome == .failed)
+    }
+
+    @Test("Nor if that happens while the private key is being read", arguments: Change.allCases)
+    func changedWhileReading(change: Change) async throws {
+        let vault = try vault(), newKey = try SSHKey.generate(.ed25519).openSSHPrivateKey()
+        let signing = await sign(vault) {
+            vault.meanwhile = {
+                vault.meanwhile = {}
+                apply(change, to: vault, newKey: newKey)
+            }
+        }
+        #expect(signing?.signature == nil && signing?.outcome == .failed)
+    }
+
+    @Test("Nothing is signed over a lock, even if the vault is open again", arguments: [nil, 2] as [Int?])
+    func lockWhilePending(next: Int?) async throws {
+        var vault = try vault()
+        #expect(await sign(vault) { vault.session = next; vault.index.clear() } == nil)
+        vault = try self.vault()
+        let signing = await sign(vault) { vault.meanwhile = { vault.session = next; vault.index.clear() } }
+        #expect(signing == nil)
+        #expect(vault.index.knownCount == 0)
     }
 
     @Test("Forgets what is gone, and what turned out to be wrong")

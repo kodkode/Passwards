@@ -69,8 +69,39 @@ public final class SSHKeyIndex {
         return nil
     }
 
+    /// What became of a request for a signature.
+    public struct Signing: Sendable, Equatable {
+        public let item: ItemSummary
+        public let outcome: DeveloperActivity.Outcome
+        public let signature: Data?
+    }
+
+    /// Signs with the key `blob` if `approve` allows it. The private key is read only after
+    /// that. nil if there is no such key, or the vault locks meanwhile.
+    public func sign(_ data: Data, flags: UInt32, with blob: Data, in summaries: [ItemSummary],
+                     approve: @MainActor (ItemSummary, PublicKey) async -> DeveloperActivity.Outcome) async -> Signing? {
+        guard let started = session(), let (item, shown) = await item(with: blob, in: summaries) else { return nil }
+        var outcome = await approve(item, shown)
+        var signature: Data?
+        if outcome != .denied {
+            // Looked at again last of all: the item may have been archived, deleted or changed
+            // while the user was being asked, or while a large key was being read.
+            if let text = await offeredKeyText(of: item.id), session() == started,
+               let key = try? await Self.parse(text), key.publicKeyBlob == blob,
+               await offeredKeyText(of: item.id) == text, session() == started {
+                signature = await Task.detached { try? key.sign(data, flags: flags) }.value
+            }
+            if signature == nil {
+                outcome = .failed
+                forget(item.id)
+            }
+        }
+        guard session() == started else { return nil }
+        return Signing(item: item, outcome: outcome, signature: signature)
+    }
+
     /// The item turned out to hold something else.
-    public func forget(_ itemID: String) { entries[itemID] = nil }
+    func forget(_ itemID: String) { entries[itemID] = nil }
 
     public func clear() {
         entries = [:]
@@ -81,10 +112,19 @@ public final class SSHKeyIndex {
 
     private static let log = Logger(subsystem: "com.michael.passwards", category: "ssh-agent")
 
-    /// The private key itself, for a signature. Off the main actor: a large RSA key takes
-    /// a noticeable moment.
-    public static func privateKey(in item: VaultItem) async throws -> SSHKey {
-        guard let text = item.details.firstField(ofKind: .sshKey)?.value, !text.isEmpty else { throw EmptyKey() }
+    /// The private key as it is stored now. nil if the item is no longer offered.
+    private func offeredKeyText(of itemID: String) async -> String? {
+        guard let item = await read(itemID), Self.isOffered(item.overview, trashedAt: item.trashedAt) else { return nil }
+        return item.details.firstField(ofKind: .sshKey)?.value
+    }
+
+    private static func isOffered(_ overview: ItemOverview, trashedAt: Date?) -> Bool {
+        overview.category == .sshKey && trashedAt == nil && !overview.isArchived
+    }
+
+    /// Off the main actor: a large RSA key takes a noticeable moment.
+    private static func parse(_ text: String?) async throws -> SSHKey {
+        guard let text, !text.isEmpty else { throw EmptyKey() }
         return try await Task.detached { try SSHKey.parse(text) }.value
     }
 
@@ -96,7 +136,7 @@ public final class SSHKeyIndex {
         }
         if knownIn != session { clear() }
         knownIn = session
-        let items = summaries.filter { $0.overview.category == .sshKey && $0.trashedAt == nil && !$0.overview.isArchived }
+        let items = summaries.filter { Self.isOffered($0.overview, trashedAt: $0.trashedAt) }
         let ids = Set(items.map(\.id))
         entries = entries.filter { ids.contains($0.key) }
         return items.sorted { $0.overview.title.localizedStandardCompare($1.overview.title) == .orderedAscending }
@@ -109,7 +149,7 @@ public final class SSHKeyIndex {
         guard let item = await read(summary.id) else { return nil }
         let content: Content
         do {
-            content = .key(PublicKey(try await Self.privateKey(in: item)))
+            content = .key(PublicKey(try await Self.parse(item.details.firstField(ofKind: .sshKey)?.value)))
         } catch {
             content = .problem(error.localizedDescription)
             Self.log.notice("item \(summary.id, privacy: .public) holds no usable key")

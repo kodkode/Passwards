@@ -127,33 +127,18 @@ final class SSHAgentController: SSHAgentBackend {
 
     func sign(keyBlob: Data, data: Data, flags: UInt32, peer: SocketPeer) async -> Data? {
         let app = RequestingApp(peer)
-        let session = appState.core.lockCount
         // `whileUnlocked` drops the result if the vault locks at any point in here,
         // such as while the prompt is open.
         let signature = await appState.core.whileUnlocked { () -> Data? in
-            // From the public list: the private key is read only after the approval.
-            guard let (found, key) = await index.item(with: keyBlob, in: summaries) else { return nil } // not one of ours
-            let itemID = found.id
-            let shown = SSHApprovalPrompt.Key(title: found.overview.title, type: key.type, fingerprint: key.fingerprint)
-            var outcome = await approve(shown, blob: keyBlob, for: app, peer: peer)
-            var signature: Data?
-            if outcome != .denied {
-                let item = await appState.vaultStore?.item(id: itemID)
-                if appState.phase == .unlocked, appState.core.lockCount == session,
-                   let item, let key = try? await SSHKeyIndex.privateKey(in: item), key.publicKeyBlob == keyBlob,
-                   appState.phase == .unlocked, appState.core.lockCount == session {
-                    signature = await Task.detached { try? key.sign(data, flags: flags) }.value
-                }
-                if signature == nil {
-                    outcome = .failed
-                    index.forget(itemID)
-                }
+            let signing = await index.sign(data, flags: flags, with: keyBlob, in: summaries) { item, key in
+                await approve(.init(title: item.overview.title, type: key.type, fingerprint: key.fingerprint),
+                              blob: keyBlob, for: app, peer: peer)
             }
-            guard appState.phase == .unlocked, appState.core.lockCount == session else { return nil }
+            guard let signing else { return nil } // not one of ours, or locked
             DeveloperActivityStore.shared.record(DeveloperActivity(
                 tool: .ssh, app: app.name, appBundleID: app.bundleID, command: app.command,
-                subject: shown.title, outcome: outcome))
-            return signature
+                subject: signing.item.overview.title, outcome: signing.outcome))
+            return signing.signature
         }
         return signature ?? nil
     }
