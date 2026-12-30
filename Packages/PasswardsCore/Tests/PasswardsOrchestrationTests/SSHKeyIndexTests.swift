@@ -16,6 +16,8 @@ struct SSHKeyIndexTests {
         var session: Int? = 1
         /// Runs while an item is being read.
         var meanwhile: () -> Void = {}
+        /// Lets others run while an item is being read.
+        var isSlow = false
         private(set) lazy var index = SSHKeyIndex(session: { [unowned self] in session },
                                                   read: { [unowned self] id in await item(id) })
 
@@ -24,6 +26,7 @@ struct SSHKeyIndexTests {
             read.append(id)
             let item = items.first { $0.id == id }
             meanwhile()
+            if isSlow { for _ in 1...20 { await Task.yield() } }
             return item
         }
 
@@ -301,6 +304,41 @@ struct SSHKeyIndexTests {
         let signing = await sign(vault) { vault.meanwhile = { vault.session = next; vault.index.clear() } }
         #expect(signing == nil)
         #expect(vault.index.knownCount == 0)
+    }
+
+    // MARK: Several at once
+
+    @Test("Searches at the same time read each key once (PW-09B)")
+    func atTheSameTime() async throws {
+        let vault = try vault()
+        vault.isSlow = true
+        async let first = vault.find(c), second = vault.find(c), third = vault.find(c), fourth = vault.find(b)
+        #expect(await [first, second, third, fourth] == ["C", "C", "C", "B"])
+        #expect(vault.read.sorted() == ["A", "B", "C"])
+    }
+
+    @Test("A read from before a lock isn't shared after it, nor one of an earlier version")
+    func onlyTheSameReadIsShared() async throws {
+        let vault = try vault()
+        vault.isSlow = true
+        async let before = vault.find(a)
+        while vault.read.isEmpty { await Task.yield() }
+        vault.session = nil
+        vault.index.clear()
+        vault.session = 2
+        async let after = vault.find(a)
+        #expect(await [before, after] == [nil, "A"])
+        #expect(vault.read.filter { $0 == "A" }.count == 2)
+
+        vault.read = []
+        let new = try SSHKey.generate(.ed25519), text = try new.openSSHPrivateKey()
+        vault.change("A") { $0.overview.title = "a" }
+        async let old = vault.find(a)
+        while vault.read.isEmpty { await Task.yield() }
+        vault.change("A") { $0.details = Vault.details(text) }
+        async let changed = vault.find(new)
+        _ = await old
+        #expect(await changed == "A")
     }
 
     @Test("Forgets what is gone, and what turned out to be wrong")

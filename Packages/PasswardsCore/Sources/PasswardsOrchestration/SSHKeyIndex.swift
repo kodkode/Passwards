@@ -42,6 +42,14 @@ public final class SSHKeyIndex {
     private let read: @MainActor (String) async -> VaultItem?
     private let session: @MainActor () -> Int?
     private var entries: [String: Entry] = [:]
+    private struct Reading: Hashable {
+        let itemID: String
+        let updatedAt: Date
+        let session: Int
+    }
+
+    /// Going on now. Like `entries`, they hold only the public half.
+    private var readings: [Reading: Task<Content?, Never>] = [:]
     /// The one `entries` belongs to.
     private var knownIn: Int?
 
@@ -146,17 +154,30 @@ public final class SSHKeyIndex {
     private func content(of summary: ItemSummary) async -> Content? {
         guard let started = knownIn, session() == started else { return nil }
         if let known = entries[summary.id], known.updatedAt == summary.updatedAt { return known.content }
-        guard let item = await read(summary.id) else { return nil }
+        // Several searches at once share one reading. It belongs to its session, so none
+        // from before a lock is ever joined.
+        let reading = Reading(itemID: summary.id, updatedAt: summary.updatedAt, session: started)
+        let task = readings[reading] ?? Task {
+            defer { readings[reading] = nil }
+            return await readContent(of: summary.id, in: started)
+        }
+        readings[reading] = task
+        let content = await task.value
+        return session() == started ? content : nil
+    }
+
+    private func readContent(of itemID: String, in started: Int) async -> Content? {
+        guard let item = await read(itemID) else { return nil }
         let content: Content
         do {
             content = .key(PublicKey(try await Self.parse(item.details.firstField(ofKind: .sshKey)?.value)))
         } catch {
             content = .problem(error.localizedDescription)
-            Self.log.notice("item \(summary.id, privacy: .public) holds no usable key")
+            Self.log.notice("item \(itemID, privacy: .public) holds no usable key")
         }
         guard session() == started, knownIn == started else { return nil }
         // The date of what was read, which can be newer than the summary.
-        entries[summary.id] = Entry(updatedAt: item.updatedAt, content: content)
+        entries[itemID] = Entry(updatedAt: item.updatedAt, content: content)
         return content
     }
 }
