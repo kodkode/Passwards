@@ -5,7 +5,8 @@ import PasswardsCore
 /// The public half of the vault's SSH Key items, for the agent and the Developer page.
 /// Learning it takes reading the private key, so the first search after an unlock, or after
 /// a change, reads private keys before any approval, and keeps only the public half. Later
-/// searches read none. Kept in memory only, and never beyond a lock.
+/// searches read none of the keys known by then and unchanged; a search stops at the key it
+/// looks for, so others may not be known yet. Kept in memory only, and never beyond a lock.
 @MainActor
 public final class SSHKeyIndex {
     /// What `ssh-add -L` shows of a key. No private material.
