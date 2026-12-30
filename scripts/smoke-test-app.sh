@@ -11,7 +11,8 @@ PASSWORD="$(sed -n 's/.*static let password = "\(.*\)".*/\1/p' Passwards/App/Tes
 fails=0
 stop() { for p in $(pgrep -f "^$APP/Contents/MacOS/Passwards"); do kill $p; while kill -0 $p 2>/dev/null; do sleep 0.1; done; done }
 # Without the windows of an earlier run: "Watchtower" is also an article in Help.
-start() { stop; open -n "$APP" --args -ApplePersistenceIgnoreState YES "$@" }
+# Always the same window size: in a smaller one the list has no row yet for its last item.
+start() { stop; open -n "$APP" --args -ApplePersistenceIgnoreState YES "-NSWindow Frame main" "200 150 1278 857 0 0 1800 1130 " "$@" }
 # see/gone <name> <regex>: waits up to 6 s for the window to (not) show something
 see()  { for i in {1..20}; do "$D" tree 2>/dev/null | grep -qE "$2" && { echo "PASS $1"; return }; sleep 0.3; done; echo "FAIL $1"; fails=$((fails+1)); "$D" shot "$OUT/fail-$fails.png" }
 gone() { for i in {1..20}; do "$D" tree 2>/dev/null | grep -qE "$2" || { echo "PASS $1"; return }; sleep 0.3; done; echo "FAIL $1"; fails=$((fails+1)); "$D" shot "$OUT/fail-$fails.png" }

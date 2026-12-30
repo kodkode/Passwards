@@ -16,7 +16,23 @@ if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLock
 let pid = app.processIdentifier
 let root = AXUIElementCreateApplication(pid)
 
+/// What `walk` has read of the element it is visiting, all in one question. While
+/// something moves in the window, the app answers only once per picture it draws, and
+/// one question per attribute would take longer than a short notice shows.
+let walkNames = [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXPlaceholderValueAttribute, kAXIdentifierAttribute,
+                 kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute, kAXChildrenAttribute]
+var visited: (element: AXUIElement, values: [String: AnyObject])?
+func readAll(_ element: AXUIElement) {
+    var list: CFArray?
+    visited = nil
+    guard AXUIElementCopyMultipleAttributeValues(element, walkNames as CFArray, [], &list) == .success,
+          let values = list as? [AnyObject], values.count == walkNames.count else { return } // then one by one
+    // An attribute the element doesn't have comes back as an error value.
+    let present = zip(walkNames, values).filter { CFGetTypeID($1) != AXValueGetTypeID() || AXValueGetType($1 as! AXValue) != .axError }
+    visited = (element, Dictionary(uniqueKeysWithValues: present.map { ($0, $1) }))
+}
 func attribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
+    if let visited, CFEqual(visited.element, element), walkNames.contains(name) { return visited.values[name] }
     var value: AnyObject?
     return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
 }
@@ -42,8 +58,11 @@ func mainWindow() -> AXUIElement {
 }
 func walk(_ element: AXUIElement, depth: Int = 0, _ visit: (AXUIElement, Int) -> Void) {
     guard depth < 45 else { return }
+    readAll(element)
+    let below = children(element)
     visit(element, depth)
-    for child in children(element) { walk(child, depth: depth + 1, visit) }
+    visited = nil // whoever asks later gets the current state
+    for child in below { walk(child, depth: depth + 1, visit) }
 }
 func find(_ query: String, roles: Set<String>? = nil) -> AXUIElement {
     var label = query, index = 0
