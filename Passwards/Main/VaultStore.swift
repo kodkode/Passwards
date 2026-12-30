@@ -272,6 +272,7 @@ final class VaultStore {
         savedState.clear()
         optionReveal.stop()
         ItemPictures.shared.clear()
+        appState.sshAgent?.forgetKeys()
         vaults = []
         summaries = []
         collections = []

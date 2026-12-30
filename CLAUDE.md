@@ -240,7 +240,7 @@ Every DB column and CKRecord field with item or vault data is AES-256-GCM cipher
 
 ## SSH agent, CLI, Developer page
 
-- `SSHKey.parse(_:passphrase:)` reads OpenSSH, PKCS#1, PKCS#8 and SEC1 keys. The public half is always computed from the private one. Parse and sign off the main actor: RSA is slow. Tests compare with the system `ssh-keygen`.
+- `SSHKey.parse(_:passphrase:)` reads OpenSSH, PKCS#1, PKCS#8 and SEC1 keys. The public half is always computed from the private one. `SSHKeyIndex` (Orchestration, tested) remembers it per item until the item changes or the vault locks, so once the keys are known, a signature reads only its own private key, after the approval. Never keep a private key in it. Parse and sign off the main actor: RSA is slow. Tests compare with the system `ssh-keygen`.
 - Both sockets sit on `UnixSocketServer` (0600, same user only). The name of the app that asked (`RequestingApp`) is information, not proof.
 - `HeldSSHRequests` keeps requests of programs that aren't in front until the user goes there or opens them from the menu bar icon. Releasing one only allows the prompt; it is never an approval.
 - **Approval rules (don't weaken):** `SSHAgentController.sign` keeps no private key while the prompt is open and reads the item again afterwards. `SSHApprovals` are per key and scope, stamped with `lockCount`, and end on every lock. An unknown program is remembered only under "any app". Every CLI `get` asks for Touch ID, with no cache. A prompt closes when its caller hangs up; a cancelled prompt always means no. Never log item titles.

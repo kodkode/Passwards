@@ -28,6 +28,7 @@ final class SSHAgentController: SSHAgentBackend {
     @ObservationIgnored private var server: SSHAgentServer?
     @ObservationIgnored private var approvals = SSHApprovals()
     @ObservationIgnored private let prompt: SSHApprovalPrompt
+    @ObservationIgnored private let index: SSHKeyIndex
     /// The prompt on screen, or the last one waiting behind it.
     @ObservationIgnored private var lastPrompt: Task<Void, Never>?
     /// Requests from programs in the background, for the menu bar icon.
@@ -37,6 +38,8 @@ final class SSHAgentController: SSHAgentBackend {
     init(appState: AppState) {
         self.appState = appState
         prompt = SSHApprovalPrompt()
+        index = SSHKeyIndex(session: { [unowned appState] in appState.phase == .unlocked ? appState.core.lockCount : nil },
+                            read: { [unowned appState] in await appState.vaultStore?.item(id: $0) })
         onEveryLock(of: appState.core, self) { controller in
             controller.approvals.clear()
             controller.held.drop()
@@ -115,9 +118,9 @@ final class SSHAgentController: SSHAgentBackend {
 
     func identities() async -> [(blob: Data, comment: String)] {
         await appState.core.whileUnlocked {
-            await sshItems().compactMap { item in
-                guard let key = try? item.key.get() else { return nil }
-                return (key.publicKeyBlob, key.comment.isEmpty ? item.summary.overview.title : key.comment)
+            await index.keys(in: summaries).compactMap { item, content in
+                guard case .key(let key) = content else { return nil }
+                return (key.blob, key.comment.isEmpty ? item.overview.title : key.comment)
             }
         } ?? []
     }
@@ -128,22 +131,23 @@ final class SSHAgentController: SSHAgentBackend {
         // `whileUnlocked` drops the result if the vault locks at any point in here,
         // such as while the prompt is open.
         let signature = await appState.core.whileUnlocked { () -> Data? in
-            // Only what the prompt shows is kept meanwhile, not the private key.
-            guard let (itemID, shown) = await sshItems().lazy.compactMap({ item -> (String, SSHApprovalPrompt.Key)? in
-                guard let key = try? item.key.get(), key.publicKeyBlob == keyBlob else { return nil }
-                return (item.summary.id, .init(title: item.summary.overview.title, type: key.typeDescription,
-                                               fingerprint: key.fingerprintSHA256))
-            }).first else { return nil } // not one of ours
+            // From the public list: the private key is read only after the approval.
+            guard let (found, key) = await index.item(with: keyBlob, in: summaries) else { return nil } // not one of ours
+            let itemID = found.id
+            let shown = SSHApprovalPrompt.Key(title: found.overview.title, type: key.type, fingerprint: key.fingerprint)
             var outcome = await approve(shown, blob: keyBlob, for: app, peer: peer)
             var signature: Data?
             if outcome != .denied {
                 let item = await appState.vaultStore?.item(id: itemID)
                 if appState.phase == .unlocked, appState.core.lockCount == session,
-                   let item, let key = try? await Self.key(in: item).get(), key.publicKeyBlob == keyBlob,
+                   let item, let key = try? await SSHKeyIndex.privateKey(in: item), key.publicKeyBlob == keyBlob,
                    appState.phase == .unlocked, appState.core.lockCount == session {
                     signature = await Task.detached { try? key.sign(data, flags: flags) }.value
                 }
-                if signature == nil { outcome = .failed }
+                if signature == nil {
+                    outcome = .failed
+                    index.forget(itemID)
+                }
             }
             guard appState.phase == .unlocked, appState.core.lockCount == session else { return nil }
             DeveloperActivityStore.shared.record(DeveloperActivity(
@@ -159,45 +163,24 @@ final class SSHAgentController: SSHAgentBackend {
     /// Every SSH Key item, usable or not, for the Developer page.
     func keys() async -> [AgentKey] {
         await appState.core.whileUnlocked {
-            await sshItems().map { item in
-                var row = AgentKey(id: item.summary.id, title: item.summary.overview.title)
-                switch item.key {
-                case .success(let key):
-                    row.type = key.typeDescription
-                    row.fingerprint = key.fingerprintSHA256
+            await index.keys(in: summaries).map { item, content in
+                var row = AgentKey(id: item.id, title: item.overview.title)
+                switch content {
+                case .key(let key):
+                    row.type = key.type
+                    row.fingerprint = key.fingerprint
                     row.publicKey = key.authorizedKeyLine
-                case .failure(let error): row.problem = error.localizedDescription
+                case .problem(let problem): row.problem = problem
                 }
                 return row
             }
         } ?? []
     }
 
-    private struct EmptyKey: LocalizedError {
-        var errorDescription: String? { "This item has no private key yet." }
-    }
+    /// At once when the vault locks.
+    func forgetKeys() { index.clear() }
 
-    /// Off the main actor: a large RSA key takes a noticeable moment.
-    private static func key(in item: VaultItem) async -> Result<SSHKey, Error> {
-        guard let text = item.details.firstField(ofKind: .sshKey)?.value, !text.isEmpty else { return .failure(EmptyKey()) }
-        return await Task.detached { Result { try SSHKey.parse(text) } }.value
-    }
-
-    /// Decrypts every SSH Key item. Logs, without naming them, how many can't be used.
-    private func sshItems() async -> [(summary: ItemSummary, key: Result<SSHKey, Error>)] {
-        guard let store = appState.vaultStore else { return [] }
-        let summaries = store.summaries
-            .filter { $0.overview.category == .sshKey && $0.trashedAt == nil && !$0.overview.isArchived }
-            .sorted { $0.overview.title.localizedStandardCompare($1.overview.title) == .orderedAscending }
-        var result: [(ItemSummary, Result<SSHKey, Error>)] = []
-        for summary in summaries {
-            guard let item = await store.item(id: summary.id) else { continue }
-            let key = await Self.key(in: item)
-            if case .failure = key { Self.log.notice("item \(summary.id, privacy: .public) holds no usable key") }
-            result.append((summary, key))
-        }
-        return result
-    }
+    private var summaries: [ItemSummary] { appState.vaultStore?.summaries ?? [] }
 
     private static let log = Logger(subsystem: "com.michael.passwards", category: "ssh-agent")
 }
