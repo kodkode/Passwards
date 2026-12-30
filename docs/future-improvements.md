@@ -38,6 +38,22 @@ Possible fix: let the answer say that the list isn't complete, and preselect not
 
 *Low severity: costs battery, nothing else. Found in Phase 6 (2026-12-30).*
 
-While an item with a one-time password is open in the window in use, the ring beside the code moves without a pause (`CountdownPill` in `TOTPCodeView.swift`). In the Debug build that took about a third of one processor core; the same window with an item without a one-time password took nothing measurable. The Release build wasn't measured. The ring stops when the window isn't in use, and with Reduce Motion on.
+While an item with a one-time password is open in the window in use, the ring beside the code moves without a pause (`CountdownPill` in `TOTPCodeView.swift`). In the Debug build that took about a third of one processor core; the same window with an item without a one-time password took nothing measurable. The Release build wasn't measured; that comes first, as a separate task. The ring stops when the window isn't in use, and with Reduce Motion on.
 
 Possible fix: move the ring once a second, without the animation in between.
+
+## Test driver: empty values among the attributes read at once
+
+*Test tool only. Found in the review of Phase 6 (2026-12-30).*
+
+`readAll` in `scripts/drive-test-app.swift` drops the attributes that come back as an error, but keeps an empty value (`CFNull`) as if the element had that attribute. Code that expects a certain type, such as the forced cast to `AXValue` in `frame`, could then fail or read nonsense.
+
+Fix: leave out `CFNull` too when filling `visited`.
+
+## Click-through test: "gone" also passes if the window can't be read
+
+*Test tool only. Found in the review of Phase 6 (2026-12-30).*
+
+`gone` in `scripts/smoke-test-app.sh` passes as soon as the text isn't in the output of `drive tree`. If the driver fails, for example because the app has quit, there is no such text either, and the step passes.
+
+Fix: count a "not there" only if `drive tree` succeeded. It also succeeds, with no output, when the app has no window, so an empty answer shouldn't count either.
