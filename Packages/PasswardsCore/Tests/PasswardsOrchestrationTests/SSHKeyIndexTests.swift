@@ -262,6 +262,15 @@ struct SSHKeyIndexTests {
         } == nil)
     }
 
+    @Test("Only a yes signs, whatever else the approval answers",
+          arguments: [DeveloperActivity.Outcome.denied, .failed, .allowed])
+    func onlyApprovalsSign(answer: DeveloperActivity.Outcome) async throws {
+        let vault = try vault()
+        let signing = await sign(vault, answer: answer)
+        #expect(signing?.signature == nil && signing?.outcome == (answer == .denied ? .denied : .failed))
+        #expect(vault.read.isEmpty)
+    }
+
     /// What can happen to the item while the user is being asked.
     enum Change: CaseIterable { case archived, deleted, gone, otherKind, otherKey, noKey }
 

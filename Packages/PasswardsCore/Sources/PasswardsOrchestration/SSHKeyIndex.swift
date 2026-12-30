@@ -91,7 +91,8 @@ public final class SSHKeyIndex {
         guard let started = session(), let (item, shown) = await item(with: blob, in: summaries) else { return nil }
         var outcome = await approve(item, shown)
         var signature: Data?
-        if outcome != .denied {
+        switch outcome {
+        case .approved, .remembered:
             // Looked at again last of all: the item may have been archived, deleted or changed
             // while the user was being asked, or while a large key was being read.
             if let text = await offeredKeyText(of: item.id), session() == started,
@@ -103,6 +104,8 @@ public final class SSHKeyIndex {
                 outcome = .failed
                 forget(item.id)
             }
+        case .denied: break
+        case .allowed, .failed: outcome = .failed // neither is a yes
         }
         guard session() == started else { return nil }
         return Signing(item: item, outcome: outcome, signature: signature)
