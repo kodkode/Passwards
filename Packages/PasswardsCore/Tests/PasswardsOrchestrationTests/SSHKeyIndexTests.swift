@@ -262,6 +262,19 @@ struct SSHKeyIndexTests {
         } == nil)
     }
 
+    @Test("Private keys are read before the approval only while they aren't known yet")
+    func readBeforeTheApproval() async throws {
+        let vault = try vault()
+        for expected in [["A", "B"], []] {
+            vault.read = []
+            let signing = await vault.index.sign(data, flags: 0, with: b.publicKeyBlob, in: vault.summaries) { _, _ in
+                #expect(vault.read == expected)
+                return .denied
+            }
+            #expect(signing?.signature == nil && vault.read == expected)
+        }
+    }
+
     @Test("Only a yes signs, whatever else the approval answers",
           arguments: [DeveloperActivity.Outcome.denied, .failed, .allowed])
     func onlyApprovalsSign(answer: DeveloperActivity.Outcome) async throws {

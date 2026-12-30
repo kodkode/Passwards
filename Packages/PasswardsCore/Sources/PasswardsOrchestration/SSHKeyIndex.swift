@@ -3,8 +3,9 @@ import os
 import PasswardsCore
 
 /// The public half of the vault's SSH Key items, for the agent and the Developer page.
-/// Each private key is read once to learn it, and again only for a signature or after a
-/// change. Kept in memory only, and never beyond a lock.
+/// Learning it takes reading the private key, so the first search after an unlock, or after
+/// a change, reads private keys before any approval, and keeps only the public half. Later
+/// searches read none. Kept in memory only, and never beyond a lock.
 @MainActor
 public final class SSHKeyIndex {
     /// What `ssh-add -L` shows of a key. No private material.
@@ -84,8 +85,9 @@ public final class SSHKeyIndex {
         public let signature: Data?
     }
 
-    /// Signs with the key `blob` if `approve` allows it. The private key is read only after
-    /// that. nil if there is no such key, or the vault locks meanwhile.
+    /// Signs with the key `blob` if `approve` allows it. The private key is read for the
+    /// signature only after that; finding it may have read private keys before, see above.
+    /// nil if there is no such key, or the vault locks meanwhile.
     public func sign(_ data: Data, flags: UInt32, with blob: Data, in summaries: [ItemSummary],
                      approve: @MainActor (ItemSummary, PublicKey) async -> DeveloperActivity.Outcome) async -> Signing? {
         guard let started = session(), let (item, shown) = await item(with: blob, in: summaries) else { return nil }
